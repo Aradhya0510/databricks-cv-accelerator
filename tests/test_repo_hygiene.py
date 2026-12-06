@@ -13,12 +13,33 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 
-PYTHON_FILES = sorted(
-    p for p in REPO.rglob("*.py")
-    if ".git" not in p.parts
-    and ".github" not in p.parts
-    and "build" not in p.parts
-)
+
+def _repo_python_files():
+    """Python files that are part of the repo: tracked, or new but not ignored.
+
+    Globbing the directory instead also picked up generated trees inside the
+    checkout -- MLflow's ``mlruns/``, virtualenvs, build output -- whose
+    contents are not the repo's code.
+    """
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "--", "*.py"],
+            cwd=REPO, capture_output=True, text=True, check=True,
+        ).stdout
+        paths = [REPO / line for line in out.splitlines() if line]
+    except (OSError, subprocess.CalledProcessError):
+        skip = {".git", ".github", "build", "dist", "mlruns", ".venv", "venv"}
+        paths = [p for p in REPO.rglob("*.py") if not skip & set(p.relative_to(REPO).parts)]
+
+    return sorted(
+        p for p in paths
+        if p.is_file() and ".github" not in p.relative_to(REPO).parts
+    )
+
+
+PYTHON_FILES = _repo_python_files()
 
 
 def test_there_are_python_files_to_check():
