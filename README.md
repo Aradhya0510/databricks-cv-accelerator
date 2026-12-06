@@ -126,6 +126,15 @@ python jobs/deploy.py --config_path configs/my_config.yaml \
 
 Or run the whole pipeline as a scheduled job with `databricks bundle deploy && databricks bundle run cv_training_pipeline`.
 
+The bundle's `dev`, `staging` and `prod` targets each get their own MLflow
+experiment, Unity Catalog model and serving endpoint, so running the dev
+pipeline cannot move prod's `champion` alias or redeploy prod's endpoint. The
+variable defaults name the dev resources; only `prod` opts in to the production
+names. The pipeline config is chosen in one place, `jobs/air/pipeline.env`, and
+every stage reads it. If targets should train different data, give their
+configs different `output.results_dir` values: the deploy step refuses a run
+manifest written by another target's training run rather than deploying it.
+
 ## Extending the Framework
 
 ### Add a New Model (Same Task)

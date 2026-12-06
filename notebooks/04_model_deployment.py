@@ -193,7 +193,10 @@ print(f"Endpoint: {deploy_result['endpoint_name']} — {deploy_result['status']}
 
 # COMMAND ----------
 
-ready_result = wait_for_ready(ENDPOINT_NAME, timeout=1800, poll_interval=30)
+ready_result = wait_for_ready(
+    ENDPOINT_NAME, timeout=1800, poll_interval=30,
+    expected_version=str(reg_result["model_version"]),
+)
 print(f"Endpoint state: {ready_result['state']}")
 
 # COMMAND ----------

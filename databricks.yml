@@ -8,9 +8,10 @@
 # evaluation run as ai_runtime_tasks on serverless GPUs, and registration,
 # deployment and monitoring run on serverless CPU.
 #
-# The config for the GPU tasks is chosen in jobs/air/pipeline.env, because an
-# ai_runtime_task cannot pass arguments to its command. The serverless tasks
-# take it from `config_path` below — keep the two in step. The config's
+# The pipeline config is chosen in one place, jobs/air/pipeline.env, because an
+# ai_runtime_task cannot pass arguments to its command. The serverless deploy
+# and monitoring tasks read the same file, so every stage runs the same config;
+# there is deliberately no bundle variable for it. The config's
 # output.results_dir must be a UC Volume path: training writes the run
 # manifest there, and that is how evaluate and deploy find the model.
 
@@ -18,12 +19,14 @@ bundle:
   name: databricks-cv-accelerator
 
 variables:
-  config_path:
-    description: Pipeline config for the serverless tasks. Must match jobs/air/pipeline.env.
-    default: configs/detection_detr_config.yaml
+  # The defaults below name *dev* resources, and only the prod target opts in
+  # to the production names. Every target must resolve to its own experiment,
+  # UC model and endpoint: when dev and prod shared them, running the dev
+  # pipeline moved prod's "champion" alias and redeployed prod's endpoint.
+  # Defaulting to dev means a target added without overrides never lands on prod.
   experiment_name:
     description: MLflow experiment the AI Runtime tasks log to, under the deploying user's home.
-    default: cv-accelerator
+    default: cv-accelerator-dev
   accelerator_type:
     description: AI Runtime accelerator for training (GPU_1xA10, GPU_1xH100, GPU_8xH100, GPU_8xB300).
     default: GPU_8xH100
@@ -35,13 +38,13 @@ variables:
     default: main
   schema:
     description: Unity Catalog schema for the registered model.
-    default: cv
+    default: cv_dev
   model_name:
     description: Registered model name (joined as catalog.schema.model_name).
     default: detr_detection
   endpoint_name:
     description: Model Serving endpoint name.
-    default: detr-detection-endpoint
+    default: detr-detection-endpoint-dev
   monitoring_pause_status:
     description: Whether the monitoring schedule is active (PAUSED|UNPAUSED).
     default: PAUSED
@@ -62,6 +65,9 @@ resources:
   jobs:
     cv_training_pipeline:
       name: "[${bundle.target}] CV training pipeline"
+      # The stages hand the model on through a run manifest in
+      # output.results_dir; overlapping runs of one pipeline would race on it.
+      max_concurrent_runs: 1
 
       tasks:
         - task_key: train
@@ -101,12 +107,16 @@ resources:
           spark_python_task:
             python_file: jobs/deploy.py
             parameters:
-              - "--config_path"
-              - "${var.config_path}"
               - "--model_name"
               - "${var.catalog}.${var.schema}.${var.model_name}"
               - "--endpoint_name"
               - "${var.endpoint_name}"
+              # The manifest lives in the config's output.results_dir, which
+              # every target shares unless their configs differ. Deploy refuses
+              # a manifest written by another target's training run rather
+              # than deploying that run's model. Must match train's mlflow_run.
+              - "--expected_run_name"
+              - "${bundle.target}-train"
 
       environments:
         - environment_key: gpu
@@ -143,8 +153,6 @@ resources:
             parameters:
               - "--endpoint_name"
               - "${var.endpoint_name}"
-              - "--config_path"
-              - "${var.config_path}"
               # Exit non-zero on a threshold breach so the job's failure
               # notification is the alert.
               - "--fail_on_breach"
@@ -167,9 +175,14 @@ targets:
     mode: production
     variables:
       monitoring_pause_status: UNPAUSED
+      experiment_name: cv-accelerator-staging
       schema: cv_staging
+      endpoint_name: detr-detection-endpoint-staging
 
   prod:
     mode: production
     variables:
       monitoring_pause_status: UNPAUSED
+      experiment_name: cv-accelerator
+      schema: cv
+      endpoint_name: detr-detection-endpoint

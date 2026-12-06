@@ -132,3 +132,29 @@ def test_topology_reads_ai_runtime_variables(monkeypatch):
 
     monkeypatch.delenv("NUM_NODES")
     assert num_nodes() == 1
+
+
+# ---------------------------------------------------------------------------
+# Single-GPU pinning
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("preset, expected", [
+    (None, "0"),
+    ("", "0"),
+    # A platform that pre-sets every GPU: the old setdefault left all eight
+    # visible, so HF Trainer fell back to DataParallel.
+    ("0,1,2,3,4,5,6,7", "0"),
+    ("3,5", "3"),
+    ("GPU-8f3a, GPU-11bc", "GPU-8f3a"),
+])
+def test_pin_single_gpu_narrows_to_one_device(monkeypatch, preset, expected):
+    from src.utils.environment import pin_single_gpu
+
+    if preset is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    else:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", preset)
+
+    assert pin_single_gpu() == expected
+    import os
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == expected

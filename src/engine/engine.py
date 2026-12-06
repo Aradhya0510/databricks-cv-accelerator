@@ -29,6 +29,7 @@ from ..utils.environment import (
     get_gpu_count,
     is_distributed_worker,
     is_rank_zero,
+    pin_single_gpu,
     resolve_precision,
     stage_data_to_local,
 )
@@ -65,8 +66,7 @@ class TrainingEngine:
 
         if num_gpus == 1:
             if get_gpu_count() > 1:
-                # Pin to one GPU so HF Trainer cannot silently pick DataParallel.
-                os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
+                pin_single_gpu()
             return self._train_fn()
 
         return self._train_serverless_gpu(num_gpus)
@@ -249,6 +249,9 @@ class TrainingEngine:
                 path = write_run_manifest(
                     config.output.results_dir,
                     run_id=run.info.run_id,
+                    # Re-read: @distributed renames its run after it starts, and
+                    # deploy checks this name to refuse another target's model.
+                    run_name=mlflow.MlflowClient().get_run(run.info.run_id).info.run_name,
                     experiment_id=run.info.experiment_id,
                     model_uri=model_uri,
                     task_type=config.model.task_type,

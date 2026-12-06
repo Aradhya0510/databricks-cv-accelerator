@@ -32,7 +32,8 @@ def main():
     parser.add_argument("--hours", type=int, default=24, help="Lookback window in hours")
     parser.add_argument("--output_dir", type=str, default="/tmp/monitoring", help="Report output directory")
     parser.add_argument("--config_path", type=str, default=None,
-                        help="Pipeline config supplying the monitoring thresholds")
+                        help="Config supplying the monitoring thresholds (default: "
+                             "the pipeline config chosen in jobs/air/pipeline.env)")
     parser.add_argument("--fail_on_breach", action="store_true",
                         help="Exit non-zero when a threshold is breached, so a "
                              "scheduled job alerts instead of silently passing")
@@ -40,11 +41,16 @@ def main():
 
     from src.monitoring import EndpointMonitor
 
-    thresholds = None
-    if args.config_path:
-        from src.config.schema import load_config
+    from src.config.schema import load_config
+    from src.utils.pipeline_env import pipeline_config_path
 
-        thresholds = load_config(args.config_path).monitoring
+    try:
+        config_path = args.config_path or pipeline_config_path(_PROJECT_ROOT)
+        thresholds = load_config(config_path).monitoring
+        print(f"Thresholds from {config_path}")
+    except FileNotFoundError as exc:
+        thresholds = None
+        print(f"No thresholds configured ({exc}); reporting only.")
 
     monitor = EndpointMonitor(args.endpoint_name, thresholds=thresholds)
 
@@ -107,4 +113,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Only a breach exits non-zero. A bare sys.exit(0) is reported as a task
+    # failure when this file is exec'd as a Databricks Python task, which made
+    # every healthy monitoring run look like a failed job.
+    _status = main()
+    if _status:
+        sys.exit(_status)

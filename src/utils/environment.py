@@ -189,3 +189,34 @@ def resolve_precision(requested: str = "auto") -> str:
         return "fp16"
 
     return requested
+
+
+def pin_single_gpu() -> str:
+    """Restrict this process to one GPU so HF Trainer cannot pick DataParallel.
+
+    Narrows ``CUDA_VISIBLE_DEVICES`` to its first entry rather than only
+    setting it when unset: a platform that pre-sets it to every GPU on the
+    node would otherwise leave all of them visible, and a single process that
+    sees several GPUs silently falls back to DataParallel.
+
+    Must run before CUDA is initialised; afterwards the device count is cached
+    and the change has no effect, which is warned about rather than ignored.
+
+    Returns:
+        The device id now visible.
+    """
+    import sys
+
+    current = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    devices = [d.strip() for d in current.split(",") if d.strip()]
+    chosen = devices[0] if devices else "0"
+    os.environ["CUDA_VISIBLE_DEVICES"] = chosen
+
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_initialized() and torch.cuda.device_count() > 1:
+        print(
+            "Warning: CUDA was initialised before pinning to one GPU, so "
+            f"{torch.cuda.device_count()} GPUs remain visible and HF Trainer will "
+            "use DataParallel. Restart the Python process before training."
+        )
+    return chosen
