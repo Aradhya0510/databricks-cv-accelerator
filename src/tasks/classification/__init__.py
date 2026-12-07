@@ -15,7 +15,7 @@ from ...config.schema import PipelineConfig, ModelConfig
 from ...registry import TaskRegistry
 from ..augmentation import build_augmentations
 from ...utils.distributed import all_gather_tensor
-from ...utils.hf import MODEL_DTYPE, load_image_processor
+from ...utils.hf import MODEL_DTYPE, load_sized_image_processor
 from ...utils.labels import apply_label_names
 from .data import HubClassificationDataset, ImageFolderClassificationDataset
 from .collate import classification_collate_fn
@@ -92,9 +92,9 @@ class ClassificationTask:
     # ------------------------------------------------------------------
     def _get_processor(self, model_cfg: ModelConfig) -> Any:
         image_size = model_cfg.image_size_scalar
-        return load_image_processor(
+        return load_sized_image_processor(
             model_cfg.model_name,
-            size={"height": image_size, "width": image_size},
+            image_size,
             do_resize=True,
             do_rescale=True,
             do_normalize=True,

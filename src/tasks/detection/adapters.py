@@ -1,13 +1,15 @@
 """Detection model-family adapters — config, not class hierarchies.
 
-Each detection model family's quirks (pixel mask requirements, box format,
-output attribute names) are captured in a ``DetectionFamilyConfig`` dataclass.
-``detect_detection_family()`` selects the right config by substring match on
-the model name — the same pattern the SLM accelerator uses for LoRA target
-modules.
+Each detection model family's quirks (pixel mask requirements, output
+attribute names) are captured in a ``DetectionFamilyConfig`` dataclass.
+``detect_detection_family()`` picks the entry by the checkpoint's
+``model_type`` (``config.json``), falling back to the model name.
 
-Adding a new detection architecture means adding an entry to
-``_FAMILY_CONFIGS`` — no new class, no inheritance.
+Every ``AutoModelForObjectDetection`` architecture in transformers trains on
+DETR-style targets -- normalised ``[cx, cy, w, h]`` boxes plus
+``class_labels`` -- so an architecture without an entry (Deformable DETR,
+DAB-DETR, D-FINE, a renamed fine-tune) still trains through the default.
+An entry is only needed for a family that differs from it.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import torch
 import torchvision.transforms.functional as F
 from PIL import Image
 
-from ...utils.hf import load_image_processor
+from ...utils.hf import load_sized_image_processor, match_model_family
 
 
 # ---------------------------------------------------------------------------
@@ -82,25 +84,27 @@ _FAMILY_CONFIGS: Dict[str, DetectionFamilyConfig] = {
     ),
 }
 
+# DETR-convention targets, no pixel mask.  This used to be raw tensors with
+# absolute xyxy boxes, which no transformers detection model accepts, and the
+# unresized images of different sizes could not even be stacked into a batch.
 _DEFAULT_CONFIG = DetectionFamilyConfig(
     requires_pixel_mask=False,
-    box_format="xyxy_absolute",
+    box_format="cxcywh_normalized",
     output_logits_attr="logits",
     output_boxes_attr="pred_boxes",
 )
 
 
 def detect_detection_family(model_name: str) -> Tuple[str, DetectionFamilyConfig]:
-    """Select family config by substring match on model name.
+    """Select the family config: by ``model_type``, else by name, else the default.
 
-    Returns ``(family_name, config)``.  The first match wins, so more
-    specific patterns should come before general ones in ``_FAMILY_CONFIGS``.
+    Returns ``(family_name, config)``.  Name matching takes the first
+    substring hit, so more specific keys come first in ``_FAMILY_CONFIGS``.
     """
-    model_lower = model_name.lower()
-    for family, cfg in _FAMILY_CONFIGS.items():
-        if family in model_lower:
-            return family, cfg
-    return "generic", _DEFAULT_CONFIG
+    family = match_model_family(model_name, _FAMILY_CONFIGS)
+    if family is None:
+        return "generic", _DEFAULT_CONFIG
+    return family, _FAMILY_CONFIGS[family]
 
 
 # ---------------------------------------------------------------------------
@@ -121,9 +125,9 @@ class DetectionInputAdapter:
         self.processor: Optional[Any] = None
 
         if family_cfg.box_format == "cxcywh_normalized":
-            self.processor = load_image_processor(
+            self.processor = load_sized_image_processor(
                 model_name,
-                size={"height": image_size, "width": image_size},
+                image_size,
                 do_resize=True,
                 do_rescale=True,
                 do_normalize=True,
@@ -196,10 +200,7 @@ class DetectionOutputAdapter:
         # mAP incomparable to any published baseline.  Inference and
         # visualisation apply the configured confidence threshold instead.
         self.score_threshold = score_threshold
-        self.processor = load_image_processor(
-            model_name,
-            size={"height": image_size, "width": image_size},
-        )
+        self.processor = load_sized_image_processor(model_name, image_size)
 
     def adapt_output(self, outputs: Any) -> Dict[str, Any]:
         """Normalise model output to a standard dict."""
