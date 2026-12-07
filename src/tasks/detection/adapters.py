@@ -19,7 +19,6 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
 import torch
-import torchvision.transforms.functional as F
 from PIL import Image
 
 from ...utils.hf import load_sized_image_processor, match_model_family
@@ -33,13 +32,15 @@ from ...utils.hf import load_sized_image_processor, match_model_family
 class DetectionFamilyConfig:
     """Declares how a detection model family handles inputs and outputs.
 
+    Every family trains on DETR-style targets (normalised ``[cx, cy, w, h]``
+    boxes and ``class_labels``); what differs is captured here.
+
     Captures behavioural differences between detection architectures so a
     single adapter class can handle all of them.  Each field maps to a
     concrete difference in preprocessing or postprocessing logic.
     """
 
     requires_pixel_mask: bool
-    box_format: str  # "cxcywh_normalized" | "xyxy_absolute"
     output_logits_attr: str
     output_boxes_attr: str
 
@@ -49,36 +50,31 @@ class DetectionFamilyConfig:
 # ---------------------------------------------------------------------------
 
 _FAMILY_CONFIGS: Dict[str, DetectionFamilyConfig] = {
-    # More specific patterns first — order matters for substring matching.
+    # More specific keys first: the name fallback takes the first substring hit.
     # "conditional-detr" and "rt-detr" must precede "detr" so they don't
     # fall through to the generic DETR entry.
     "yolos": DetectionFamilyConfig(
         requires_pixel_mask=False,
-        box_format="cxcywh_normalized",
         output_logits_attr="logits",
         output_boxes_attr="pred_boxes",
     ),
     "conditional-detr": DetectionFamilyConfig(
         requires_pixel_mask=True,
-        box_format="cxcywh_normalized",
         output_logits_attr="logits",
         output_boxes_attr="pred_boxes",
     ),
     "rt-detr": DetectionFamilyConfig(
         requires_pixel_mask=False,
-        box_format="cxcywh_normalized",
         output_logits_attr="logits",
         output_boxes_attr="pred_boxes",
     ),
     "rtdetr": DetectionFamilyConfig(
         requires_pixel_mask=False,
-        box_format="cxcywh_normalized",
         output_logits_attr="logits",
         output_boxes_attr="pred_boxes",
     ),
     "detr": DetectionFamilyConfig(
         requires_pixel_mask=True,
-        box_format="cxcywh_normalized",
         output_logits_attr="logits",
         output_boxes_attr="pred_boxes",
     ),
@@ -89,7 +85,6 @@ _FAMILY_CONFIGS: Dict[str, DetectionFamilyConfig] = {
 # unresized images of different sizes could not even be stacked into a batch.
 _DEFAULT_CONFIG = DetectionFamilyConfig(
     requires_pixel_mask=False,
-    box_format="cxcywh_normalized",
     output_logits_attr="logits",
     output_boxes_attr="pred_boxes",
 )
@@ -122,25 +117,18 @@ class DetectionInputAdapter:
     ):
         self.family_cfg = family_cfg
         self.image_size = image_size
-        self.processor: Optional[Any] = None
-
-        if family_cfg.box_format == "cxcywh_normalized":
-            self.processor = load_sized_image_processor(
-                model_name,
-                image_size,
-                do_resize=True,
-                do_rescale=True,
-                do_normalize=True,
-                do_pad=True,
-            )
+        self.processor = load_sized_image_processor(
+            model_name,
+            image_size,
+            do_resize=True,
+            do_rescale=True,
+            do_normalize=True,
+            do_pad=True,
+        )
 
     def __call__(
         self, image: Image.Image, target: Dict,
     ) -> Tuple[torch.Tensor, Dict]:
-        if self.family_cfg.box_format == "xyxy_absolute":
-            target["class_labels"] = target["labels"]
-            return F.to_tensor(image), target
-
         return self._preprocess_detr_family(image, target)
 
     def _preprocess_detr_family(
@@ -254,16 +242,6 @@ class DetectionOutputAdapter:
         self, targets: List[Dict[str, torch.Tensor]],
     ) -> List[Dict[str, torch.Tensor]]:
         """Convert targets to [x1,y1,x2,y2] absolute pixels for metrics."""
-        if self.family_cfg.box_format == "xyxy_absolute":
-            return [
-                {
-                    "boxes": t["boxes"],
-                    "labels": t.get("class_labels", t.get("labels")),
-                    "image_id": t.get("image_id", torch.tensor([i])),
-                }
-                for i, t in enumerate(targets)
-            ]
-
         formatted = []
         for i, target in enumerate(targets):
             boxes = target["boxes"]

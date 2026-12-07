@@ -32,7 +32,7 @@ data:
 
 | Task | Models | Data | Eval metric |
 |---|---|---|---|
-| Object detection | DETR, Conditional DETR, Deformable DETR, RT-DETR, YOLOS, any `AutoModelForObjectDetection` | COCO instances JSON, or a Hub dataset with `objects` | mAP (COCOeval) |
+| Object detection | DETR, Conditional DETR, Deformable DETR, RT-DETR, YOLOS, any `AutoModelForObjectDetection` | COCO instances JSON, or a Hub dataset with `objects` | COCO-style mAP (torchmetrics) |
 | Image classification | ViT, ConvNeXt, Swin, ResNet, any `AutoModelForImageClassification` | ImageFolder (`class/image.jpg`), or a Hub dataset | Accuracy, macro P/R/F1 |
 | Segmentation | SegFormer, Mask2Former, MaskFormer, OneFormer, UperNet, BEiT, DPT | COCO instances, COCO panoptic, ADE20K-style masks, or a Hub dataset | mIoU |
 
@@ -122,7 +122,7 @@ flowchart LR
     TR -. push_to_hub .-> OUT
 ```
 
-Training and evaluation run as `ai_runtime_task`s on GPUs. Registration, deployment and monitoring run on serverless CPU, so waiting for an endpoint never holds a GPU. Both GPU stages log to the one MLflow run that training created.
+Training and evaluation run as `ai_runtime_task`s on GPUs. Registration, deployment and monitoring run on serverless CPU, so waiting for an endpoint never holds a GPU. Training logs to an MLflow run. Evaluation loads the model from that run and writes its metrics, error analysis and benchmark as JSON files in `output.results_dir`; it does not log to MLflow.
 
 ### The pipeline and its hand-off
 
@@ -142,14 +142,14 @@ sequenceDiagram
     T->>F: metrics, model + image processor, in the AI Runtime run
     T->>M: run_id, run_name, experiment_id, model_uri, task_type
     M->>E: which model to evaluate
-    E->>F: mAP / accuracy / mIoU, error analysis, latency
+    E->>E: mAP / accuracy / mIoU, error analysis, latency,<br/>as JSON in results_dir
     M->>D: model_uri, task_type, run_name
     D->>D: refuse a manifest from another target's run
     D->>F: wrap as task PyFunc, validate, register (alias champion)
-    D->>F: deploy, wait until the new version is READY, smoke-test
+    D->>F: deploy, wait until the new version is READY
 ```
 
-The `dev`, `staging` and `prod` targets each have their own experiment, UC model and endpoint, so a dev run cannot move prod's `champion` alias. Deploy refuses a manifest unless the training run that wrote it is `<target>-train`. It also waits for the endpoint to report the new version as ready: a failed or cancelled config update fails the job instead of passing on the old version.
+The `dev`, `staging` and `prod` targets each have their own experiment, UC model and endpoint, so a dev run cannot move prod's `champion` alias. Deploy refuses a manifest unless the training run that wrote it is `<target>-train`. It also waits for the endpoint to report the new version as ready: a failed or cancelled config update fails the job instead of passing on the old version. Run `jobs/deploy.py` by hand with `--test_image` to also send the endpoint a smoke-test request; the bundle does not pass one.
 
 ### Inside the training stage
 
@@ -174,9 +174,9 @@ flowchart TB
         PROC["image processor<br/>sized as it expects"] ~~~ IA["input adapter<br/>targets in the family's format"] ~~~ OA["output adapter<br/>post-processing for metrics + serving"]
     end
 
-    TASKS --> DATA --> ADAPT --> TRN["CVTrainer (HF Trainer)<br/>DDP · resume from Volume checkpoint"]
-    TRN --> NAMES["class names from the data<br/>written into id2label"]
-    NAMES --> ART["model + processor artifacts"]
+    TASKS --> DATA --> NAMES["class names from the data<br/>written into id2label"]
+    NAMES --> ADAPT --> TRN["CVTrainer (HF Trainer)<br/>DDP · resume from Volume checkpoint"]
+    TRN --> ART["model + processor artifacts"]
     ART --> MLF[("MLflow run")]
     ART --> MAN["run manifest"]
     ART -. optional .-> PUSH["push to the Hub"]
@@ -240,7 +240,7 @@ Set `data.hub_dataset` instead of `train_data_path`/`val_data_path`. Both splits
 
 ```yaml
 data:
-  hub_dataset: cppe-5                 # org/name
+  hub_dataset: cppe-5                 # any Hub dataset id
   hub_dataset_config: null            # the dataset's config name, if it has several
   hub_revision: null                  # pin a commit or tag
   hub_train_split: train              # any split expression, e.g. train[:90%]
@@ -340,7 +340,6 @@ For most models, change `model_name` and nothing else. Add a family entry only w
 ```python
 _FAMILY_CONFIGS["my-arch"] = DetectionFamilyConfig(
     requires_pixel_mask=True,
-    box_format="cxcywh_normalized",
     output_logits_attr="logits",
     output_boxes_attr="pred_boxes",
 )
@@ -372,7 +371,7 @@ class DepthEstimationTask:
     def get_eval_fn(self, model_cfg): ...
 ```
 
-Import the module in `src/engine/engine.py` and `src/evaluation/engine.py`, and add a PyFunc wrapper in `src/serving/pyfunc.py`. The engine, evaluation, registration and job scripts need no other change. Use `src.utils.hub_datasets.load_hub_split` to give the task Hub datasets.
+Import the module in `src/engine/engine.py` and `src/evaluation/engine.py`. For serving, add a PyFunc wrapper in `src/serving/pyfunc.py` and a branch for the task in `src/serving/registration.py`, which picks the wrapper and the input example used to validate it. The engine, evaluation and job scripts need no other change. Use `src.utils.hub_datasets.load_hub_split` to give the task Hub datasets.
 
 ## Running on AI Runtime
 

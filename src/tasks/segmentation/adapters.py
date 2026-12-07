@@ -2,8 +2,8 @@
 
 Each segmentation model family's quirks (model API type, pixel mask,
 label format, postprocessing) are captured in a ``SegmentationFamilyConfig``
-dataclass.  ``detect_segmentation_family()`` selects the right config by
-substring match on the model name.
+dataclass.  ``detect_segmentation_family()`` picks the entry by the
+checkpoint's ``model_type`` (``config.json``), falling back to the model name.
 
 Adding a new segmentation architecture means adding an entry to
 ``_FAMILY_CONFIGS`` — no new class, no inheritance.

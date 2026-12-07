@@ -107,8 +107,10 @@ def test_unlisted_detectors_get_detr_style_targets():
     """
     from src.tasks.detection.adapters import detect_detection_family
 
+    from src.tasks.detection.adapters import _DEFAULT_CONFIG
+
     family, cfg = detect_detection_family("acme/ppe-detector")
-    assert family == "generic" and cfg.box_format == "cxcywh_normalized"
+    assert family == "generic" and cfg is _DEFAULT_CONFIG
 
 
 def test_an_unlisted_detector_trains_end_to_end(tmp_path):
