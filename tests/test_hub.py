@@ -189,3 +189,40 @@ def test_push_uploads_the_folder_to_a_private_repo(tmp_path, monkeypatch):
     assert calls["create"] == ("me/my-model", True, True)
     assert calls["upload"] == (str(tmp_path), "me/my-model")
     assert calls["token"] == "hf_x"
+
+
+# ---------------------------------------------------------------------------
+# jobs/download_model.py
+# ---------------------------------------------------------------------------
+
+def _download_job():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "jobs" / "download_model.py"
+    spec = importlib.util.spec_from_file_location("download_model_job", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_download_job_snapshots_into_the_target(tmp_path, fake_snapshot, capsys):
+    target = tmp_path / "models" / "base"
+    assert _download_job().main(["--repo_id", "org/model", "--target_dir", str(target),
+                                 "--revision", "v1"]) == 0
+    assert fake_snapshot[0]["revision"] == "v1"
+    assert (target / ".hub_snapshot_complete").is_file()
+    assert f"model.model_name: {target}" in capsys.readouterr().out
+
+
+def test_download_job_reads_the_token_secret(tmp_path, fake_snapshot, secret_store):
+    store, reads = secret_store
+    store[("hf", "token")] = "hf_secret"
+    _download_job().main(["--repo_id", "org/gated", "--target_dir", str(tmp_path / "m"),
+                          "--token_secret", "hf/token"])
+    assert reads == [("hf", "token")] and fake_snapshot[0]["token"] == "hf_secret"
+
+
+def test_download_job_rejects_a_path_as_repo_id(tmp_path):
+    with pytest.raises(SystemExit):
+        _download_job().main(["--repo_id", "/Volumes/x/model", "--target_dir", str(tmp_path)])
