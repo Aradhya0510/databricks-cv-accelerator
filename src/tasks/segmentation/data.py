@@ -319,3 +319,62 @@ def panoptic_to_semantic(
             cat_id = cat_to_idx.get(cat_id, cat_id)
         semantic[mask] = cat_id
     return semantic
+
+
+# ---------------------------------------------------------------------------
+# Hugging Face Hub (semantic)
+# ---------------------------------------------------------------------------
+
+class HubSemanticSegmentationDataset(torch.utils.data.Dataset):
+    """Semantic segmentation from a Hugging Face Hub dataset split.
+
+    Rows hold an image and a single-channel mask whose pixel values are class
+    ids -- the same contract as :class:`SemanticSegmentationDataset`, so the
+    model-family adapters handle it unchanged.
+    """
+
+    def __init__(
+        self,
+        hf_dataset,
+        *,
+        image_column: str = "image",
+        mask_column: str = "annotation",
+        transform: Optional[Any] = None,
+        augmentations: Optional[Any] = None,
+        split: str = "train",
+    ):
+        from ...utils.hub_datasets import require_columns
+
+        require_columns(
+            hf_dataset, [image_column, mask_column], split,
+            "Set data.image_column and data.mask_column to the dataset's columns.",
+        )
+        self.ds = hf_dataset
+        self.image_column = image_column
+        self.mask_column = mask_column
+        self.transform = transform
+        self.augmentations = augmentations
+        # Hub masks carry no class names; set model.class_names in the config.
+        self.class_names = None
+
+    def __len__(self) -> int:
+        return len(self.ds)
+
+    def __getitem__(self, idx: int) -> Dict[str, Any]:
+        from ...utils.hub_datasets import to_rgb
+
+        row = self.ds[idx]
+        image = to_rgb(row[self.image_column])
+        mask = row[self.mask_column]
+        if not isinstance(mask, Image.Image):
+            mask = Image.fromarray(np.asarray(mask))
+        if mask.mode not in ("L", "P", "I", "I;16"):
+            mask = mask.convert("L")
+
+        if self.augmentations is not None:
+            image, mask_array = _augment_image_and_map(self.augmentations, image, mask)
+            mask = Image.fromarray(mask_array)
+
+        if self.transform:
+            return self.transform(image, mask)
+        return {"image": image, "mask": mask}

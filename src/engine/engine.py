@@ -34,6 +34,8 @@ from ..utils.environment import (
     stage_data_to_local,
 )
 from .callbacks import EarlyStoppingCallback, VolumeCheckpointCallback, find_latest_checkpoint
+from ..utils.hub import configure_hub_access, explain_hub_errors
+from ..utils.labels import adopt_dataset_class_names
 from ..utils.manifest import write_run_manifest
 from .trainer import CVTrainer
 
@@ -77,6 +79,13 @@ class TrainingEngine:
         Call once per node, before worker processes start.
         """
         data = self.config.data
+        if data.hub_dataset:
+            # Download once here so the GPU workers all read the HF cache.
+            from ..utils.hub_datasets import prefetch
+
+            configure_hub_access(self.config.hub)
+            prefetch(data)
+            return
         if not data.stage_to_local:
             return
         for field in (
@@ -106,6 +115,7 @@ class TrainingEngine:
         is_writer = is_rank_zero()
 
         set_seed(config.training.seed)
+        configure_hub_access(config.hub)
 
         # --- task registry ---
         import src.tasks.detection  # noqa: F401  (triggers @register)
@@ -115,12 +125,18 @@ class TrainingEngine:
         task = TaskRegistry.get(config.model.task_type)
 
         # --- model + the processor that must ship with it ---
-        model = task.get_model(config.model)
-        processor = task.get_processor(config.model)
+        # Gated or missing Hub repos fail here, deep inside from_pretrained;
+        # explain_hub_errors turns that into a message naming the fix.
+        with explain_hub_errors(config.model.model_name):
+            model = task.get_model(config.model)
+            processor = task.get_processor(config.model)
 
         # --- datasets ---
         train_ds = task.get_train_dataset(config)
         val_ds = task.get_val_dataset(config)
+        # Class names from the data (folder names, a Hub ClassLabel) go into
+        # the model config, so the served model answers with them.
+        adopt_dataset_class_names(model, config.model, train_ds)
 
         world_size = int(os.environ.get("WORLD_SIZE", "1"))
 
@@ -241,6 +257,16 @@ class TrainingEngine:
                     task_type=config.model.task_type,
                 )
                 mlflow.log_param(LOGGED_MODEL_PARAM, model_uri)
+                if config.hub.push_to_hub:
+                    from ..serving.artifacts import resolve_model_dir
+                    from ..utils.hub import push_folder_to_hub
+
+                    url = push_folder_to_hub(
+                        resolve_model_dir(model_uri=model_uri),
+                        config.hub.push_to_hub,
+                        private=config.hub.push_private,
+                    )
+                    mlflow.set_tag("hub_repo", url)
             if is_writer and config.training.volume_checkpoint_dir:
                 mlflow.log_param("checkpoint_dir", config.training.volume_checkpoint_dir)
 

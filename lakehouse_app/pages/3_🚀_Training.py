@@ -97,9 +97,11 @@ with tab_launch:
                 st.error("Save your configuration first.")
             elif "<username>" in project_path:
                 st.error("Update the project path with your actual username.")
-            elif not config.get("data", {}).get("train_data_path", "").startswith("/Volumes"):
-                st.error("AI Runtime jobs read data and configs from Unity Catalog Volumes; "
-                         "set train_data_path to a /Volumes path.")
+            elif not (config.get("data", {}).get("hub_dataset")
+                      or config.get("data", {}).get("train_data_path", "").startswith("/Volumes")):
+                st.error("AI Runtime jobs read data from Unity Catalog Volumes or the "
+                         "Hugging Face Hub; set train_data_path to a /Volumes path, "
+                         "or set data.hub_dataset.")
             else:
                 with st.status("Creating job and uploading config...", expanded=True) as status:
                     client = DatabricksJobClient()

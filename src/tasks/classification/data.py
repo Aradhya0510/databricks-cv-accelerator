@@ -99,3 +99,58 @@ class ImageFolderClassificationDataset(torch.utils.data.Dataset):
             pixel_values = F.to_tensor(image)
 
         return pixel_values, label
+
+
+class HubClassificationDataset(torch.utils.data.Dataset):
+    """Image classification from a Hugging Face Hub dataset split.
+
+    Rows hold an image and an integer label.  When the label column is a
+    ``ClassLabel`` its names become :attr:`class_names`, which the engine
+    writes into the model config so the served model returns them.
+    """
+
+    def __init__(
+        self,
+        hf_dataset,
+        *,
+        image_column: str = "image",
+        label_column: str = "label",
+        processor: Optional[AutoImageProcessor] = None,
+        augmentations: Optional[Any] = None,
+        split: str = "train",
+    ):
+        from ...utils.hub_datasets import class_names_from_feature, require_columns
+
+        require_columns(
+            hf_dataset, [image_column, label_column], split,
+            "Set data.image_column and data.label_column to the dataset's columns.",
+        )
+        self.ds = hf_dataset
+        self.image_column = image_column
+        self.label_column = label_column
+        self.processor = processor
+        self.augmentations = augmentations
+        self.class_names = class_names_from_feature(hf_dataset.features[label_column])
+
+    def __len__(self) -> int:
+        return len(self.ds)
+
+    def __getitem__(self, idx: int) -> Tuple[Any, int]:
+        from ...utils.hub_datasets import to_rgb
+
+        row = self.ds[idx]
+        image = to_rgb(row[self.image_column])
+        label = int(row[self.label_column])
+
+        if self.augmentations is not None:
+            import numpy as np
+
+            image = Image.fromarray(self.augmentations(image=np.array(image))["image"])
+
+        if self.processor is not None:
+            pixel_values = self.processor(image, return_tensors="pt").pixel_values.squeeze(0)
+        else:
+            import torchvision.transforms.functional as F
+
+            pixel_values = F.to_tensor(image)
+        return pixel_values, label

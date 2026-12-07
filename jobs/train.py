@@ -50,6 +50,11 @@ def main() -> int:
     config = load_config(args.config_path)
     engine = TrainingEngine(config)
 
+    from src.utils.hub import configure_hub_access
+
+    # Once per node, before any workers exist: they inherit HF_TOKEN.
+    configure_hub_access(config.hub)
+
     if not is_distributed_worker():
         nproc = max(args.num_gpus or gpus_per_node(), 1)
         if nproc * num_nodes() > 1:

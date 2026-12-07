@@ -21,6 +21,7 @@ dependencies = [
     "torchmetrics>=1.0",
     "timm",
     "albumentations>=1.4",
+    "datasets>=5.2",
     "transformers>=5.0",
     "huggingface_hub>=1.0",
 ]
