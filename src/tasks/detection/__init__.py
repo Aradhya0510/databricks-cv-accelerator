@@ -19,7 +19,7 @@ from ...utils.hf import MODEL_DTYPE
 from ...utils.labels import apply_label_names
 from .adapters import get_input_adapter, get_output_adapter
 from .collate import detection_collate_fn
-from .data import COCODetectionDataset
+from .data import COCODetectionDataset, HubDetectionDataset
 
 
 @TaskRegistry.register("detection")
@@ -57,28 +57,43 @@ class DetectionTask:
     # ------------------------------------------------------------------
     # Datasets
     # ------------------------------------------------------------------
-    def get_train_dataset(self, config: PipelineConfig) -> COCODetectionDataset:
-        adapter = self.get_input_adapter(config.model)
-        return COCODetectionDataset(
-            root_dir=config.data.train_data_path,
-            annotation_file=config.data.train_annotation_file,
-            transform=adapter,
-            # Augmentation applies to the training split only — the validation
-            # set must stay fixed for metrics to be comparable across epochs.
-            augmentations=build_augmentations(
-                config.data.augment,
-                config.data.augmentations,
-                task_type="detection",
-                image_size=config.model.image_size_scalar,
-            ),
+    def get_train_dataset(self, config: PipelineConfig):
+        # Augmentation applies to the training split only — the validation
+        # set must stay fixed for metrics to be comparable across epochs.
+        augmentations = build_augmentations(
+            config.data.augment,
+            config.data.augmentations,
+            task_type="detection",
+            image_size=config.model.image_size_scalar,
         )
+        return self._build_dataset(config, "train", augmentations)
 
-    def get_val_dataset(self, config: PipelineConfig) -> COCODetectionDataset:
+    def get_val_dataset(self, config: PipelineConfig):
+        return self._build_dataset(config, "val", None)
+
+    def _build_dataset(self, config: PipelineConfig, split: str, augmentations):
         adapter = self.get_input_adapter(config.model)
+        data = config.data
+        if data.hub_dataset:
+            from ...utils.hub_datasets import load_hub_split
+
+            return HubDetectionDataset(
+                load_hub_split(data, split),
+                image_column=data.image_column,
+                objects_column=data.objects_column,
+                bbox_key=data.bbox_key,
+                category_key=data.category_key,
+                bbox_format=data.bbox_format,
+                transform=adapter,
+                augmentations=augmentations,
+                split=split,
+            )
+        train = split == "train"
         return COCODetectionDataset(
-            root_dir=config.data.val_data_path,
-            annotation_file=config.data.val_annotation_file,
+            root_dir=data.train_data_path if train else data.val_data_path,
+            annotation_file=data.train_annotation_file if train else data.val_annotation_file,
             transform=adapter,
+            augmentations=augmentations,
         )
 
     # ------------------------------------------------------------------

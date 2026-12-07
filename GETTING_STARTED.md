@@ -1,6 +1,6 @@
 # Getting Started
 
-This guide walks through setting up the Databricks CV Accelerator — from data preparation to a deployed model endpoint. It covers both detection and classification tasks.
+This guide walks through setting up the Databricks CV Accelerator, from data preparation to a deployed model endpoint, using detection and classification as examples. Segmentation follows the same steps; its data formats are in the [README](README.md#data-formats). For how the pieces fit together, see the [architecture diagrams](README.md#architecture).
 
 ---
 
@@ -12,12 +12,14 @@ This guide walks through setting up the Databricks CV Accelerator — from data 
 | Compute | AI Runtime serverless GPUs — `GPU_1xA10` for dev, `GPU_8xH100` for production training |
 | Environment | Databricks AI environment **v6** (`databricks_ai_v6`) |
 | CLI | Databricks CLI 1.6.0+ (`databricks air`, `ai_runtime_task` in bundles) |
-| Data | Images uploaded to a UC Volume |
+| Data | Images in a UC Volume, or a Hugging Face Hub dataset |
+| Hub token | Only for gated or private Hub repos: a Databricks secret (see [Step 0](#step-0-hugging-face-hub-access-optional)) |
 
 ### Python Dependencies
 
 The Databricks AI environment v6 ships torch, torchvision, transformers 5,
-MLflow and the rest of the stack. The three packages it lacks are listed in
+MLflow and the rest of the stack. The packages it lacks (pycocotools, timm,
+albumentations, datasets) are listed in
 `requirements_runtime.txt`; `air/*.yaml` and `databricks.yml` install them, and
 the notebooks `%pip install` them.
 
@@ -37,7 +39,39 @@ pip install pydantic pyyaml pillow numpy
 
 ---
 
+## Step 0: Hugging Face Hub access (optional)
+
+Public models and datasets need nothing. For gated or private repos, or to push
+the trained model back to the Hub, store a token as a Databricks secret:
+
+```bash
+databricks secrets create-scope hf
+databricks secrets put-secret hf token              # paste the token
+databricks secrets put-acl hf <job-principal> READ  # if jobs run as another identity
+```
+
+and reference it in the config:
+
+```yaml
+hub:
+  token_secret: hf/token
+  # push_to_hub: my-org/my-model   # optional: publish the trained model (private by default)
+```
+
+To stop depending on the Hub at training time, snapshot the model into a Volume
+once and set `model.model_name` to the printed path:
+
+```bash
+python jobs/download_model.py --repo_id facebook/detr-resnet-50 \
+    --target_dir /Volumes/my_catalog/my_schema/my_volume/models/detr-resnet-50
+```
+
+---
+
 ## Step 1: Prepare Your Data
+
+You can skip this step entirely by training on a Hugging Face Hub dataset; see
+[Option: a Hub dataset](#option-a-hugging-face-hub-dataset) below.
 
 ### Detection (COCO Format)
 
@@ -80,7 +114,29 @@ Organize images into subdirectories named by class:
 │   └── bird/
 ```
 
-Class names are derived from sorted subdirectory names. No annotation file needed.
+Class names are derived from sorted subdirectory names. No annotation file is
+needed. They are written into the trained model's `id2label`, so the endpoint
+returns `"cat"` rather than `LABEL_0`, unless `model.class_names` overrides them.
+
+### Option: a Hugging Face Hub dataset
+
+Any task can read its splits straight from the Hub instead of a Volume. Replace
+`train_data_path`/`val_data_path` with:
+
+```yaml
+data:
+  hub_dataset: AI-Lab-Makerere/beans   # org/name
+  hub_train_split: train
+  hub_val_split: validation            # the default
+  image_column: image
+  label_column: labels                 # classification: a ClassLabel brings its class names
+  # detection:     objects_column, bbox_key, category_key, bbox_format (coco | pascal_voc)
+  # segmentation:  mask_column (pixel value = class id)
+```
+
+`configs/classification_vit_hub_beans_config.yaml` is a complete example that
+needs no data upload. The full list of fields is in the
+[README](README.md#hub-datasets).
 
 ---
 
@@ -179,9 +235,11 @@ output:
 
 | Field | Notes |
 |---|---|
-| `model.model_name` | Any HuggingFace model ID. Must match `data.model_name`. |
-| `model.task_type` | `"detection"` or `"classification"` |
-| `model.num_classes` | Must match your dataset |
+| `model.model_name` | Any Hugging Face model ID, or a `/Volumes` snapshot of one. |
+| `model.task_type` | `detection`, `classification` or `segmentation` |
+| `model.num_classes` | Must cover your dataset's classes; more classes in the data than this fails before training. |
+| `data.hub_dataset` | Instead of `train_data_path`/`val_data_path`: train on a Hub dataset. |
+| `hub.token_secret` | `scope/key` of a Databricks secret holding a Hub token (gated/private repos). |
 | `training.monitor_metric` | `val_map` for detection, `val_accuracy` for classification |
 | `training.monitor_mode` | `max` for mAP/accuracy, `min` for loss |
 | `training.volume_checkpoint_dir` | Optional. Syncs checkpoints to a Volume for persistence. |
@@ -217,8 +275,7 @@ cells. On an 8xH100 attachment `engine.train()` uses all eight GPUs.
 
 ### Option C — Bundle (scheduled / CI)
 
-Set the config in `jobs/air/pipeline.env` and `config_path` in
-`databricks.yml`, then:
+Set the config in `jobs/air/pipeline.env` (every stage reads it there), then:
 
 ```bash
 databricks bundle deploy --target dev
@@ -286,9 +343,9 @@ python jobs/deploy.py \
 
 This:
 1. Wraps the model as a PyFunc (handles base64 images, batching, etc.)
-2. Registers to Unity Catalog with `champion` and `latest` aliases
+2. Registers to Unity Catalog with the `champion` alias
 3. Creates a Model Serving endpoint
-4. Waits for the endpoint to become READY
+4. Waits until the endpoint serves the new version (a failed or cancelled update fails the job)
 5. Runs a smoke test with the test image
 
 For step-by-step deployment, use `notebooks/04_model_deployment.py`.
@@ -366,10 +423,17 @@ The app runs on CPU. Heavy compute (training, evaluation) is submitted as Databr
 
 | Config | Task | Model | Notes |
 |---|---|---|---|
-| `detection_detr_config.yaml` | Detection | DETR ResNet-50 | Full COCO training |
-| `detection_yolos_config.yaml` | Detection | YOLOS Base | Full COCO training |
-| `test_detection_yolos_sanity.yaml` | Detection | YOLOS Tiny | Quick sanity check |
-| `classification_vit_config.yaml` | Classification | ViT Base | ImageFolder dataset |
+| `detection_detr_config.yaml` | Detection | DETR ResNet-50 | COCO instances |
+| `detection_conditional_detr_config.yaml` | Detection | Conditional DETR | COCO instances |
+| `detection_rtdetr_config.yaml` | Detection | RT-DETR | COCO instances |
+| `detection_yolos_config.yaml` | Detection | YOLOS Base | COCO instances |
+| `classification_vit_config.yaml` | Classification | ViT Base | ImageFolder |
+| `classification_vit_hub_beans_config.yaml` | Classification | ViT Base (in21k) | Hub dataset `beans`; no upload needed |
+| `segmentation_segformer_config.yaml` | Segmentation | SegFormer-B3 | Semantic masks |
+| `segmentation_mask2former_config.yaml` | Segmentation | Mask2Former | Semantic masks |
+| `segmentation_mask2former_coco_config.yaml` | Segmentation | Mask2Former | COCO panoptic |
+| `segmentation_mask2former_coco_instances_config.yaml` | Segmentation | Mask2Former | COCO instances |
+| `sanity_*.yaml` | Detection / segmentation | small models | Quick end-to-end checks |
 
 ---
 
@@ -421,4 +485,8 @@ stopped. A path resumes from that checkpoint instead. Use a new
 | `transformers >= 5` error | The task is not on the AI v6 environment — set `databricks_ai_v6` |
 | `No run manifest` | `output.results_dir` must be a Volume path shared by the training and evaluate/deploy tasks |
 | Retry resumed an old run | `resume_from_checkpoint: latest` found checkpoints from a previous run; use a fresh `volume_checkpoint_dir` |
+| `Could not load '<repo>' from the Hugging Face Hub` | Gated or private repo: set `hub.token_secret`, or accept the licence with the token's account |
+| `Could not read the Hub token from Databricks secret` | The scope/key is wrong, or the job's identity lacks READ on the scope |
+| `Hub dataset split ... has no column(s)` | Set `data.image_column` / `label_column` / `objects_column` / `mask_column` to the names the error lists |
+| `The training data has N classes but model.num_classes is M` | Raise `model.num_classes` to N |
 | Metrics not in `mlflow.experiment_name` | AI Runtime runs log to their own experiment (`experiment_name` in `air/*.yaml`, `experiment` in the bundle) |

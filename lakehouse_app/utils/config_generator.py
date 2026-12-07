@@ -325,7 +325,11 @@ class ConfigGenerator:
         
         # Validate data section
         if "data" in config:
-            required_data_fields = ["train_data_path", "val_data_path", "batch_size"]
+            # A Hugging Face Hub dataset replaces the two paths.
+            if config["data"].get("hub_dataset"):
+                required_data_fields = ["batch_size"]
+            else:
+                required_data_fields = ["train_data_path", "val_data_path", "batch_size"]
             for field in required_data_fields:
                 if field not in config["data"]:
                     errors.append(f"Missing required field: data.{field}")

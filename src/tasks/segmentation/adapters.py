@@ -2,8 +2,8 @@
 
 Each segmentation model family's quirks (model API type, pixel mask,
 label format, postprocessing) are captured in a ``SegmentationFamilyConfig``
-dataclass.  ``detect_segmentation_family()`` selects the right config by
-substring match on the model name.
+dataclass.  ``detect_segmentation_family()`` picks the entry by the
+checkpoint's ``model_type`` (``config.json``), falling back to the model name.
 
 Adding a new segmentation architecture means adding an entry to
 ``_FAMILY_CONFIGS`` — no new class, no inheritance.
@@ -18,7 +18,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from ...utils.hf import load_image_processor
+from ...utils.hf import load_sized_image_processor, match_model_family
 
 
 # ---------------------------------------------------------------------------
@@ -103,12 +103,16 @@ _DEFAULT_CONFIG = SegmentationFamilyConfig(
 
 
 def detect_segmentation_family(model_name: str) -> Tuple[str, SegmentationFamilyConfig]:
-    """Select family config by substring match on model name."""
-    model_lower = model_name.lower()
-    for family, cfg in _FAMILY_CONFIGS.items():
-        if family in model_lower:
-            return family, cfg
-    return "generic", _DEFAULT_CONFIG
+    """Select the family config by ``model_type``, else by name.
+
+    The type decides semantic versus universal, so a Mask2Former checkpoint
+    snapshotted to ``/Volumes/.../base`` must not fall through to the
+    semantic default by name.
+    """
+    family = match_model_family(model_name, _FAMILY_CONFIGS)
+    if family is None:
+        return "generic", _DEFAULT_CONFIG
+    return family, _FAMILY_CONFIGS[family]
 
 
 # ---------------------------------------------------------------------------
@@ -133,9 +137,9 @@ class SegmentationInputAdapter:
         family_cfg: SegmentationFamilyConfig,
     ):
         self.family_cfg = family_cfg
-        self.processor = load_image_processor(
+        self.processor = load_sized_image_processor(
             model_name,
-            size={"height": image_size, "width": image_size},
+            image_size,
             do_resize=True,
             do_reduce_labels=family_cfg.reduce_labels,
         )

@@ -13,3 +13,5 @@
 pycocotools>=2.0.6
 timm
 albumentations>=1.4
+# Hugging Face Hub image datasets (data.hub_dataset).
+datasets>=5.2

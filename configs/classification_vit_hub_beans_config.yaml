@@ -1,0 +1,53 @@
+# Fine-tune straight from the Hugging Face Hub: a Hub model and a Hub dataset,
+# nothing uploaded first.  beans' "labels" column is a ClassLabel, so its class
+# names (angular_leaf_spot, bean_rust, healthy) become the served model's
+# labels without listing them here.
+model:
+  model_name: google/vit-base-patch16-224-in21k
+  task_type: classification
+  num_classes: 3
+  pretrained: true
+  image_size: 224
+  learning_rate: 5e-5
+  weight_decay: 1e-2
+  scheduler: cosine
+  epochs: 5
+  dropout: 0.1
+data:
+  hub_dataset: AI-Lab-Makerere/beans
+  hub_train_split: train
+  hub_val_split: validation
+  image_column: image
+  label_column: labels
+  batch_size: 32
+  num_workers: 4
+  augment: true
+  augmentations:
+    horizontal_flip: true
+    random_crop: true
+    color_jitter: 0.2
+training:
+  max_epochs: 5
+  early_stopping_patience: 2
+  monitor_metric: val_accuracy
+  monitor_mode: max
+  checkpoint_dir: /local_disk0/checkpoints/beans
+  volume_checkpoint_dir: /Volumes/<catalog>/<schema>/<volume>/<path>/volume_checkpoints/beans
+  save_top_k: 1
+  log_every_n_steps: 20
+mlflow:
+  experiment_name: /Users/<your.email@databricks.com>/cv_beans_vit
+  run_name: vit_beans_run1
+  log_model: true
+  tags:
+    framework: hf_trainer
+    model: vit
+    task: classification
+    source: huggingface_hub
+output:
+  results_dir: /Volumes/<catalog>/<schema>/<volume>/<path>/results/beans
+serving:
+  registered_model_name: <catalog>.<schema>.vit_beans
+  endpoint_name: vit-beans-endpoint
+  workload_size: Small
+  scale_to_zero: true

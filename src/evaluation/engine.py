@@ -21,6 +21,10 @@ class EvaluationEngine:
 
     def __init__(self, config: PipelineConfig):
         self.config = config
+        # The validation set's processor -- and a Hub dataset -- may be gated.
+        from ..utils.hub import configure_hub_access
+
+        configure_hub_access(config.hub)
         # Ensure tasks are registered
         import src.tasks.detection  # noqa: F401
         import src.tasks.classification  # noqa: F401

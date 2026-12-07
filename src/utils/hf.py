@@ -25,7 +25,8 @@ inherited from the library:
 
 from __future__ import annotations
 
-from typing import Any
+import functools
+from typing import Any, Iterable, Optional
 
 import torch
 
@@ -94,3 +95,94 @@ def load_image_processor(source: str, *, backend: str | None = None, **kwargs: A
         backend=backend or IMAGE_PROCESSOR_BACKEND,
         **kwargs,
     )
+
+
+def _size_fields(size: Any) -> dict:
+    """The set fields of a processor ``size``: a dict, or v5's ``SizeDict``."""
+    if size is None:
+        return {}
+    if isinstance(size, dict):
+        return {k: v for k, v in size.items() if v is not None}
+    return {
+        k: getattr(size, k)
+        for k in ("height", "width", "shortest_edge", "longest_edge")
+        if getattr(size, k, None) is not None
+    }
+
+
+def image_size_overrides(processor: Any, image_size: int) -> dict:
+    """``from_pretrained`` kwargs that make *processor* output ``image_size``.
+
+    Image processors describe their resize in different shapes, and passing
+    the wrong one fails -- ConvNeXt's rejects ``{"height", "width"}`` with
+    ``'SizeDict' object has no attribute 'keys'``:
+
+    * ``height``/``width`` (ViT, Swin, BEiT, SegFormer, ...): a fixed size.
+    * ``shortest_edge`` alone (ConvNeXt, CLIP, BiT, ...): resize the short
+      side, then centre-crop to ``crop_size`` where the processor crops.
+    * ``shortest_edge`` + ``longest_edge`` (DETR family, Mask2Former, ...):
+      aspect-preserving; replaced with a fixed size so batches are uniform
+      and memory is predictable, which these processors support.
+
+    Anything else is left as the checkpoint ships it.
+    """
+    fields = _size_fields(getattr(processor, "size", None))
+    square = {"height": image_size, "width": image_size}
+
+    if "height" in fields or "width" in fields:
+        return {"size": square}
+    if "shortest_edge" in fields and "longest_edge" in fields:
+        return {"size": square}
+    if "shortest_edge" in fields:
+        overrides = {"size": {"shortest_edge": image_size}}
+        if _size_fields(getattr(processor, "crop_size", None)):
+            overrides["crop_size"] = square
+        return overrides
+    return {}
+
+
+def load_sized_image_processor(source: str, image_size: int, **kwargs: Any):
+    """:func:`load_image_processor`, resized to ``image_size`` in the form it expects."""
+    base = load_image_processor(source, **{k: v for k, v in kwargs.items() if k == "backend"})
+    return load_image_processor(source, **image_size_overrides(base, image_size), **kwargs)
+
+
+@functools.lru_cache(maxsize=64)
+def checkpoint_model_type(source: str) -> Optional[str]:
+    """``model_type`` from a checkpoint's ``config.json``, or ``None``.
+
+    Hub id or local directory alike; only the small config file is read.
+    """
+    try:
+        from transformers import AutoConfig
+
+        return AutoConfig.from_pretrained(source).model_type
+    except Exception:  # noqa: BLE001 - unreadable config: fall back to the name
+        return None
+
+
+def _normalise(name: str) -> str:
+    return name.lower().replace("_", "").replace("-", "")
+
+
+def match_model_family(source: str, families: Iterable[str]) -> Optional[str]:
+    """The family key *source* belongs to, by its ``model_type`` first.
+
+    Matching the model *name* alone breaks as soon as the name stops saying
+    what the model is: a snapshot at ``/Volumes/.../base_model`` or a
+    fine-tune called ``acme/ppe-detector``.  The checkpoint's own
+    ``model_type`` is authoritative; the name is the fallback when the config
+    cannot be read or names a type with no entry.
+    """
+    families = list(families)
+    model_type = checkpoint_model_type(source)
+    if model_type:
+        for family in families:
+            if _normalise(family) == _normalise(model_type):
+                return family
+
+    lower = source.lower()
+    for family in families:
+        if family in lower:
+            return family
+    return None

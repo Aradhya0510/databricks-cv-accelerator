@@ -153,7 +153,7 @@ If this fails locally, fix the errors before deploying.
 If issues persist, check:
 1. App logs for specific error messages
 2. Databricks workspace permissions for the app
-3. Whether the cluster/serverless compute has necessary libraries
+3. Whether the job's environment is `databricks_ai_v6` with `requirements_runtime.txt` installed
 
 ### Contact:
 

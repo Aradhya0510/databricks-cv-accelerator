@@ -62,25 +62,120 @@ class COCODetectionDataset(torch.utils.data.Dataset):
         return image, target
 
     def _augment(self, image, target):
-        """Co-transform the image and its boxes, then rebuild the target."""
-        import numpy as np
+        return augment_detection(self.augmentations, image, target)
 
-        boxes = target["boxes"].tolist()
-        labels = target["labels"].tolist()
 
-        result = self.augmentations(
-            image=np.array(image), bboxes=boxes, labels=labels,
+def augment_detection(augmentations, image, target):
+    """Co-transform an image and its ``[x1, y1, x2, y2]`` boxes, then rebuild the target."""
+    import numpy as np
+
+    result = augmentations(
+        image=np.array(image),
+        bboxes=target["boxes"].tolist(),
+        labels=target["labels"].tolist(),
+    )
+    image = Image.fromarray(result["image"])
+
+    if len(result["bboxes"]) == 0:
+        target["boxes"] = torch.zeros((0, 4), dtype=torch.float32)
+        target["labels"] = torch.zeros(0, dtype=torch.int64)
+    else:
+        target["boxes"] = torch.as_tensor(result["bboxes"], dtype=torch.float32)
+        target["labels"] = torch.as_tensor(result["labels"], dtype=torch.int64)
+    return image, target
+
+
+def _subfeature(objects, key):
+    """The feature of one field of the objects column, however it is nested.
+
+    ``datasets`` describes "a list of objects" as a dict of lists, a
+    ``Sequence``/``List`` wrapping a dict, or a one-element list of a dict.
+    """
+    if isinstance(objects, dict):
+        return objects.get(key)
+    if isinstance(objects, list) and objects and isinstance(objects[0], dict):
+        return objects[0].get(key)
+    inner = getattr(objects, "feature", None)
+    if isinstance(inner, dict):
+        return inner.get(key)
+    return None
+
+
+class HubDetectionDataset(torch.utils.data.Dataset):
+    """Object detection from a Hugging Face Hub dataset split.
+
+    Each row holds an image and an objects column of parallel lists --
+    ``{"bbox": [[...], ...], "category": [0, 3, ...]}`` -- the layout HF's
+    detection datasets and fine-tuning guides use.  Boxes are converted to the
+    absolute ``[x1, y1, x2, y2]`` the COCO path produces, so augmentation and
+    the model-family adapters are shared with it.
+    """
+
+    def __init__(
+        self,
+        hf_dataset,
+        *,
+        image_column: str = "image",
+        objects_column: str = "objects",
+        bbox_key: str = "bbox",
+        category_key: str = "category",
+        bbox_format: str = "coco",
+        transform: Optional[Any] = None,
+        augmentations: Optional[Any] = None,
+        split: str = "train",
+    ):
+        from ...utils.hub_datasets import class_names_from_feature, require_columns
+
+        require_columns(
+            hf_dataset, [image_column, objects_column], split,
+            "Set data.image_column and data.objects_column to the dataset's columns.",
         )
+        if bbox_format not in ("coco", "pascal_voc"):
+            raise ValueError(f"bbox_format must be 'coco' or 'pascal_voc', got {bbox_format!r}")
 
-        image = Image.fromarray(result["image"])
+        self.ds = hf_dataset
+        self.image_column = image_column
+        self.objects_column = objects_column
+        self.bbox_key = bbox_key
+        self.category_key = category_key
+        self.bbox_format = bbox_format
+        self.transform = transform
+        self.augmentations = augmentations
 
-        aug_boxes = result["bboxes"]
-        aug_labels = result["labels"]
-        if len(aug_boxes) == 0:
-            target["boxes"] = torch.zeros((0, 4), dtype=torch.float32)
-            target["labels"] = torch.zeros(0, dtype=torch.int64)
+        category = _subfeature(hf_dataset.features[objects_column], category_key)
+        self.class_names = class_names_from_feature(category) if category is not None else None
+
+    def __len__(self) -> int:
+        return len(self.ds)
+
+    def _boxes_xyxy(self, boxes) -> torch.Tensor:
+        if len(boxes) == 0:
+            return torch.zeros((0, 4), dtype=torch.float32)
+        t = torch.as_tensor(boxes, dtype=torch.float32).reshape(-1, 4)
+        if self.bbox_format == "coco":
+            t = torch.cat([t[:, :2], t[:, :2] + t[:, 2:]], dim=1)
+        return t
+
+    def __getitem__(self, idx: int) -> Tuple[Any, Dict[str, torch.Tensor]]:
+        from ...utils.hub_datasets import to_rgb
+
+        row = self.ds[idx]
+        image = to_rgb(row[self.image_column])
+        objects = row[self.objects_column]
+        if isinstance(objects, list):  # a list of per-object dicts
+            boxes = [o[self.bbox_key] for o in objects]
+            labels = [o[self.category_key] for o in objects]
         else:
-            target["boxes"] = torch.as_tensor(aug_boxes, dtype=torch.float32)
-            target["labels"] = torch.as_tensor(aug_labels, dtype=torch.int64)
+            boxes, labels = objects[self.bbox_key], objects[self.category_key]
 
+        target = {
+            "boxes": self._boxes_xyxy(boxes),
+            "labels": torch.as_tensor(labels, dtype=torch.int64).reshape(-1),
+            "image_id": torch.tensor([int(row.get("image_id", idx))]),
+        }
+
+        if self.augmentations is not None:
+            image, target = augment_detection(self.augmentations, image, target)
+        if self.transform:
+            image, target = self.transform(image, target)
         return image, target

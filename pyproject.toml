@@ -21,6 +21,7 @@ dependencies = [
     "torchmetrics>=1.0",
     "timm",
     "albumentations>=1.4",
+    "datasets>=5.2",
     "transformers>=5.0",
     "huggingface_hub>=1.0",
 ]
@@ -34,6 +35,12 @@ dev = [
     # The artifact-contract tests back MLflow with a throwaway sqlite store, and
     # MLflow runs its schema migrations through alembic.
     "alembic",
+    # tests/test_deployment.py builds requests with the real SDK classes; without
+    # it those tests are skipped, silently, by importorskip.
+    "databricks-sdk",
+    # HF Trainer needs accelerate; without it CI cannot construct a Trainer, so
+    # the training engine itself goes untested.
+    "accelerate>=1.1",
     "pillow>=9.0",
     "numpy>=1.24",
 ]

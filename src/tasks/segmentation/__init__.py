@@ -27,6 +27,7 @@ from .metrics import SegmentationMetrics
 from .data import (
     COCOInstanceSegmentationDataset,
     COCOPanopticSegmentationDataset,
+    HubSemanticSegmentationDataset,
     SemanticSegmentationDataset,
 )
 
@@ -85,6 +86,13 @@ class SegmentationTask:
     # Datasets
     # ------------------------------------------------------------------
     def get_train_dataset(self, config: PipelineConfig):
+        if config.data.hub_dataset:
+            return self._build_hub_dataset(config, "train", build_augmentations(
+                config.data.augment,
+                config.data.augmentations,
+                task_type="segmentation",
+                image_size=config.model.image_size_scalar,
+            ))
         return self._build_dataset(
             data_path=config.data.train_data_path,
             annotation_file=config.data.train_annotation_file,
@@ -101,11 +109,28 @@ class SegmentationTask:
         )
 
     def get_val_dataset(self, config: PipelineConfig):
+        if config.data.hub_dataset:
+            return self._build_hub_dataset(config, "val", None)
         return self._build_dataset(
             data_path=config.data.val_data_path,
             annotation_file=config.data.val_annotation_file,
             model_name=config.model.model_name,
             image_size=config.model.image_size_scalar,
+        )
+
+    def _build_hub_dataset(self, config: PipelineConfig, split: str, augmentations):
+        """Semantic segmentation from a Hub dataset: image + class-id mask."""
+        from ...utils.hub_datasets import load_hub_split
+
+        return HubSemanticSegmentationDataset(
+            load_hub_split(config.data, split),
+            image_column=config.data.image_column,
+            mask_column=config.data.mask_column,
+            transform=get_input_adapter(
+                config.model.model_name, image_size=config.model.image_size_scalar,
+            ),
+            augmentations=augmentations,
+            split=split,
         )
 
     def _build_dataset(

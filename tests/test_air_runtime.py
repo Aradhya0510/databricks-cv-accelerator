@@ -145,12 +145,107 @@ def test_ai_runtime_tasks_run_executable_scripts_from_the_code_artifact():
         assert (REPO / included).is_dir()
 
 
-def test_pipeline_config_default_is_shared_by_scripts_and_bundle():
+def test_pipeline_config_has_one_source():
+    """The serverless stages must not take a config the GPU stages don't see.
+
+    A separate bundle variable drifted the moment anyone deployed with
+    ``--var config_path=...``: training ran one config, deploy packaged another.
+    """
+    assert "config_path" not in BUNDLE["variables"]
+    for job in BUNDLE["resources"]["jobs"].values():
+        for task in job["tasks"]:
+            params = task.get("spark_python_task", {}).get("parameters", [])
+            assert "--config_path" not in params, task["task_key"]
+
+
+def test_pipeline_config_resolves_from_pipeline_env(monkeypatch):
+    from src.utils.pipeline_env import pipeline_config_path
+
+    monkeypatch.delenv("CV_CONFIG_PATH", raising=False)
     env = (REPO / "jobs/air/pipeline.env").read_text()
     default = re.search(r"CV_CONFIG_PATH:-([^}]+)}", env).group(1)
 
-    assert (REPO / default).is_file()
-    assert BUNDLE["variables"]["config_path"]["default"] == default
+    resolved = pipeline_config_path(REPO)
+    assert resolved == REPO / default
+    assert resolved.is_file()
+
+
+def test_environment_overrides_pipeline_env_like_the_shell_does(monkeypatch):
+    from src.utils.pipeline_env import pipeline_config_path
+
+    monkeypatch.setenv("CV_CONFIG_PATH", "configs/detection_rtdetr_config.yaml")
+    assert pipeline_config_path(REPO) == REPO / "configs/detection_rtdetr_config.yaml"
+
+
+# ---------------------------------------------------------------------------
+# Target isolation
+# ---------------------------------------------------------------------------
+#
+# When dev and prod resolved to the same UC model and endpoint, running the dev
+# pipeline moved prod's "champion" alias and redeployed prod's endpoint.
+
+TARGETS = sorted(BUNDLE["targets"])
+
+
+def _resolved(target: str) -> dict:
+    values = {k: v.get("default") for k, v in BUNDLE["variables"].items()}
+    values.update(BUNDLE["targets"][target].get("variables") or {})
+    return values
+
+
+@pytest.mark.parametrize("key", ["experiment_name", "endpoint_name"])
+def test_every_target_has_its_own(key):
+    resolved = {t: _resolved(t)[key] for t in TARGETS}
+    assert len(set(resolved.values())) == len(TARGETS), resolved
+
+
+def test_every_target_registers_its_own_model():
+    models = {t: "{catalog}.{schema}.{model_name}".format(**_resolved(t)) for t in TARGETS}
+    assert len(set(models.values())) == len(TARGETS), models
+
+
+def test_unqualified_defaults_point_at_dev_not_prod():
+    defaults = {k: v.get("default") for k, v in BUNDLE["variables"].items()}
+    prod = _resolved("prod")
+    for key in ("experiment_name", "schema", "endpoint_name"):
+        assert defaults[key] != prod[key], f"default {key} is prod's"
+
+
+def test_deploy_only_accepts_its_own_targets_training_run():
+    """Deploy's expected run name must be the name train's run is given."""
+    tasks = {t["task_key"]: t for t in BUNDLE["resources"]["jobs"]["cv_training_pipeline"]["tasks"]}
+    params = tasks["register_and_deploy"]["spark_python_task"]["parameters"]
+    expected = params[params.index("--expected_run_name") + 1]
+    assert expected == tasks["train"]["ai_runtime_task"]["mlflow_run"]
+
+
+def test_the_pipeline_never_runs_concurrently_with_itself():
+    assert BUNDLE["resources"]["jobs"]["cv_training_pipeline"]["max_concurrent_runs"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Manifest ownership
+# ---------------------------------------------------------------------------
+
+def test_manifest_from_another_target_is_refused():
+    from src.utils.manifest import ManifestMismatch, check_manifest_run
+
+    manifest = {"run_id": "abc", "run_name": "dev-train"}
+    with pytest.raises(ManifestMismatch, match="dev-train"):
+        check_manifest_run(manifest, "prod-train")
+
+
+def test_manifest_from_this_target_is_accepted():
+    from src.utils.manifest import check_manifest_run
+
+    check_manifest_run({"run_id": "abc", "run_name": "prod-train"}, "prod-train")
+
+
+def test_manifest_check_is_skipped_when_no_name_is_expected():
+    """Manual runs pass no expectation and keep working."""
+    from src.utils.manifest import check_manifest_run
+
+    check_manifest_run({"run_id": "abc"}, None)
 
 
 # ---------------------------------------------------------------------------

@@ -15,9 +15,9 @@ from ...config.schema import PipelineConfig, ModelConfig
 from ...registry import TaskRegistry
 from ..augmentation import build_augmentations
 from ...utils.distributed import all_gather_tensor
-from ...utils.hf import MODEL_DTYPE, load_image_processor
+from ...utils.hf import MODEL_DTYPE, load_sized_image_processor
 from ...utils.labels import apply_label_names
-from .data import ImageFolderClassificationDataset
+from .data import HubClassificationDataset, ImageFolderClassificationDataset
 from .collate import classification_collate_fn
 
 
@@ -55,26 +55,36 @@ class ClassificationTask:
     # ------------------------------------------------------------------
     # Datasets
     # ------------------------------------------------------------------
-    def get_train_dataset(self, config: PipelineConfig) -> ImageFolderClassificationDataset:
-        processor = self._get_processor(config.model)
-        return ImageFolderClassificationDataset(
-            root_dir=config.data.train_data_path,
-            processor=processor,
-            class_names=config.model.class_names,
-            augmentations=build_augmentations(
-                config.data.augment,
-                config.data.augmentations,
-                task_type="classification",
-                image_size=config.model.image_size_scalar,
-            ),
+    def get_train_dataset(self, config: PipelineConfig):
+        augmentations = build_augmentations(
+            config.data.augment,
+            config.data.augmentations,
+            task_type="classification",
+            image_size=config.model.image_size_scalar,
         )
+        return self._build_dataset(config, "train", augmentations)
 
-    def get_val_dataset(self, config: PipelineConfig) -> ImageFolderClassificationDataset:
+    def get_val_dataset(self, config: PipelineConfig):
+        return self._build_dataset(config, "val", None)
+
+    def _build_dataset(self, config: PipelineConfig, split: str, augmentations):
         processor = self._get_processor(config.model)
+        if config.data.hub_dataset:
+            from ...utils.hub_datasets import load_hub_split
+
+            return HubClassificationDataset(
+                load_hub_split(config.data, split),
+                image_column=config.data.image_column,
+                label_column=config.data.label_column,
+                processor=processor,
+                augmentations=augmentations,
+                split=split,
+            )
         return ImageFolderClassificationDataset(
-            root_dir=config.data.val_data_path,
+            root_dir=config.data.train_data_path if split == "train" else config.data.val_data_path,
             processor=processor,
             class_names=config.model.class_names,
+            augmentations=augmentations,
         )
 
     # ------------------------------------------------------------------
@@ -82,9 +92,9 @@ class ClassificationTask:
     # ------------------------------------------------------------------
     def _get_processor(self, model_cfg: ModelConfig) -> Any:
         image_size = model_cfg.image_size_scalar
-        return load_image_processor(
+        return load_sized_image_processor(
             model_cfg.model_name,
-            size={"height": image_size, "width": image_size},
+            image_size,
             do_resize=True,
             do_rescale=True,
             do_normalize=True,

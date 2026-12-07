@@ -110,8 +110,10 @@ class ModelConfig(BaseModel):
 class DataConfig(BaseModel):
     model_config = {"extra": "allow", "protected_namespaces": ()}
 
-    train_data_path: str
-    val_data_path: str
+    # Either local/Volume paths (train_data_path + val_data_path) or a Hugging
+    # Face Hub dataset (hub_dataset) -- see src/utils/hub_datasets.py.
+    train_data_path: Optional[str] = None
+    val_data_path: Optional[str] = None
     train_annotation_file: Optional[str] = None
     val_annotation_file: Optional[str] = None
     test_data_path: Optional[str] = None
@@ -134,10 +136,50 @@ class DataConfig(BaseModel):
     stage_to_local: bool = True
     local_cache_dir: str = "/tmp/cv_data"
 
+    # Hugging Face Hub dataset ("org/name").  Gated ones need hub.token_secret.
+    hub_dataset: Optional[str] = None
+    hub_dataset_config: Optional[str] = None
+    hub_revision: Optional[str] = None
+    hub_train_split: str = "train"
+    hub_val_split: str = "validation"
+    # Hub column names; datasets do not agree on them.
+    image_column: str = "image"
+    label_column: str = "label"            # classification
+    objects_column: str = "objects"        # detection: {bbox: [...], category: [...]}
+    bbox_key: str = "bbox"
+    category_key: str = "category"
+    bbox_format: str = "coco"              # coco = [x, y, w, h]; pascal_voc = [x1, y1, x2, y2]
+    mask_column: str = "annotation"        # segmentation: pixel value = class id
+
     @field_validator("batch_size", "num_workers", mode="before")
     @classmethod
     def _coerce_int(cls, v: Any) -> int:
         return int(v)
+
+    @field_validator("bbox_format")
+    @classmethod
+    def _check_bbox_format(cls, v: str) -> str:
+        if v not in ("coco", "pascal_voc"):
+            raise ValueError(f"bbox_format must be 'coco' or 'pascal_voc', got {v!r}")
+        return v
+
+    @model_validator(mode="after")
+    def _require_a_data_source(self) -> "DataConfig":
+        if self.hub_dataset:
+            if self.train_data_path or self.val_data_path:
+                raise ValueError(
+                    "Set either data.hub_dataset or data.train_data_path/"
+                    "val_data_path, not both."
+                )
+            return self
+        missing = [f for f in ("train_data_path", "val_data_path") if not getattr(self, f)]
+        if missing:
+            raise ValueError(
+                f"data.{' and data.'.join(missing)} not set. Point them at "
+                f"your data, or set data.hub_dataset to train on a Hugging "
+                f"Face Hub dataset."
+            )
+        return self
 
 
 class TrainingConfig(BaseModel):
@@ -249,6 +291,37 @@ class MonitoringConfig(BaseModel):
 # Top-level pipeline config
 # ---------------------------------------------------------------------------
 
+class HubConfig(BaseModel):
+    """Hugging Face Hub access.  See src/utils/hub.py."""
+
+    model_config = {"extra": "allow", "protected_namespaces": ()}
+
+    # A Databricks secret holding a Hugging Face token, as "scope/key".  Needed
+    # for gated models (Llama, Gemma, Mistral, ...), private repos and pushing.
+    token_secret: Optional[str] = None
+
+    # Publish the trained model to this Hub repo ("org/name") after training.
+    push_to_hub: Optional[str] = None
+    push_private: bool = True
+
+    @field_validator("token_secret")
+    @classmethod
+    def _validate_secret_ref(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        scope, sep, key = v.partition("/")
+        if not sep or not scope or not key or "/" in key:
+            raise ValueError(f"hub.token_secret must be 'scope/key', got {v!r}")
+        return v
+
+    @field_validator("push_to_hub")
+    @classmethod
+    def _validate_repo_id(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v.count("/") != 1:
+            raise ValueError(f"hub.push_to_hub must be a Hub repo id 'org/name', got {v!r}")
+        return v
+
+
 class PipelineConfig(BaseModel):
     model_config = {"extra": "allow", "protected_namespaces": ()}
 
@@ -259,6 +332,7 @@ class PipelineConfig(BaseModel):
     output: OutputConfig = OutputConfig()
     serving: ServingConfig = ServingConfig()
     monitoring: MonitoringConfig = MonitoringConfig()
+    hub: HubConfig = HubConfig()
 
     @model_validator(mode="before")
     @classmethod
