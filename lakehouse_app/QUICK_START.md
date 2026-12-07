@@ -222,15 +222,14 @@ Now that you're familiar with the basics:
    - Pick GPU_8xH100 (8 GPUs, DDP is automatic); add nodes to scale further
    - `batch_size` is per GPU, so the effective batch grows with the GPU count
 
-2. **Batch inference:**
-   - Use the "⚙️ Batch Inference" tab
-   - Process large datasets efficiently
-   - Save results to Delta tables
+2. **Train on a Hugging Face Hub dataset:**
+   - Load a config that sets `data.hub_dataset` (e.g. `configs/classification_vit_hub_beans_config.yaml`)
+   - Gated or private repos need `hub.token_secret`; see the main [README](../README.md#working-with-the-hugging-face-hub)
 
 3. **Production deployment:**
-   - Promote model to Production stage
-   - Scale endpoint to Medium/Large
-   - Set up monitoring and alerts
+   - Run the bundle's `prod` target, which registers under the production model name and moves its `champion` alias
+   - Scale the endpoint to Medium/Large
+   - Watch it on the Monitoring page, and set SQL alerts on the system tables
 
 ## 💡 Pro Tips
 

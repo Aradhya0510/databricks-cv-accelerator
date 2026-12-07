@@ -251,10 +251,9 @@ databricks apps logs cv-training-pipeline
 
 ### For More Data
 
-1. **Use Delta tables** for large datasets
-2. **Enable caching** in data loading
-3. **Use distributed training** (Ray/DDP)
-4. **Optimize data formats** (Parquet, Delta)
+1. **Keep `data.stage_to_local` on** (the default): Volume images are copied to local disk once per node
+2. **Use a bigger accelerator**: GPU_8xH100 or GPU_8xB300 run one DDP process per GPU automatically
+3. **Snapshot models into a Volume** with `jobs/download_model.py`, so jobs don't download from the Hub every run
 
 ## 🔗 Integration
 
@@ -266,14 +265,13 @@ databricks apps logs cv-training-pipeline
 - Models registered to Unity Catalog
 
 **Job Integration:**
-- Calls existing `jobs/*.py` scripts
-- Uses workspace compute
-- Inherits job configurations
+- Creates one AI Runtime job per launch, running the repository's `jobs/train.py`
+- The project folder is packaged as a tarball, since `ai_runtime_task` needs one
+- For the full train → evaluate → deploy pipeline, use the bundle (`databricks.yml`)
 
 **Data Integration:**
-- Reads from Unity Catalog Volumes
-- Supports Delta tables
-- Compatible with DBFS
+- Reads configs, data and results from Unity Catalog Volumes
+- Configs may instead train on a Hugging Face Hub dataset (`data.hub_dataset`)
 
 ## 🧪 Testing
 

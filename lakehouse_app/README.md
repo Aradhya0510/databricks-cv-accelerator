@@ -1,387 +1,108 @@
-# Computer Vision Training Pipeline - Databricks Lakehouse App
+# CV Accelerator App
 
-A comprehensive, no-code/low-code interface for training, evaluating, and deploying computer vision models on Databricks.
+A Streamlit app, deployed as a [Databricks App](https://docs.databricks.com/en/dev-tools/databricks-apps/index.html), for the CV accelerator's whole lifecycle in a browser: build a config, explore the data, launch training on AI Runtime, compare runs, register to Unity Catalog, deploy to Model Serving, test the endpoint and monitor it.
 
-## 🎯 Overview
+The app itself runs on CPU and computes nothing heavy. Training runs as an AI Runtime job, built from the same code and configs as the [main framework](../README.md). Everything else is API calls made with the signed-in user's identity.
 
-This Lakehouse App provides an intuitive web interface for the entire computer vision model lifecycle:
+- [How it fits together](#how-it-fits-together)
+- [Pages](#pages)
+- [Deploying the app](#deploying-the-app)
+- [Limitations](#limitations)
+- [Further reading](#further-reading)
 
-- **Configuration Management**: Create and manage training configurations without writing YAML
-- **Data Exploration**: Visualize and validate your datasets
-- **Model Training**: Launch and monitor training jobs with real-time metrics
-- **Evaluation**: Comprehensive model performance analysis
-- **Model Registry**: Register models to Unity Catalog with versioning
-- **Deployment**: Deploy models to Databricks Model Serving endpoints
-- **Inference**: Interactive model testing and batch inference
-- **History Management**: Track all pipeline activities and analytics
+## How it fits together
 
-## 🚀 Quick Start
+```mermaid
+flowchart LR
+    U["You, in a browser"] --> APP
 
-### Prerequisites
+    subgraph APP["Databricks App · CPU"]
+        direction TB
+        PAGES["9 Streamlit pages"]
+        CLIENT["utils/databricks_client.py<br/>Databricks SDK + MLflow"]
+        PAGES --> CLIENT
+    end
 
-- Databricks workspace with Unity Catalog enabled
-- AI Runtime (serverless GPU) enabled, for training
-- Unity Catalog volumes set up for data storage
+    subgraph WS["Your workspace"]
+        direction TB
+        VOL[("UC Volume<br/>configs · data · results")]
+        JOBS["Jobs API<br/>ai_runtime_task"]
+        AIR["AI Runtime GPU<br/>jobs/train.py"]
+        ML[("MLflow<br/>runs · metrics")]
+        REG["UC model registry"]
+        EP["Model Serving"]
+        SYS[("System tables")]
+    end
 
-### Installation
-
-1. **Clone or copy the `lakehouse_app` directory** to your Databricks workspace
-
-2. **Install dependencies** (if running locally first):
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-3. **Deploy to Databricks**:
-   - Upload the `lakehouse_app` directory to your workspace
-   - Create a Databricks Lakehouse App using the `app.yaml` configuration
-   - Or run locally with: `streamlit run app.py`
-
-### First Run
-
-1. Navigate to the app URL provided by Databricks
-2. Go to **⚙️ Config Setup** page
-3. Create your first configuration:
-   - Select a CV task (Detection, Classification, etc.)
-   - Choose a model (DETR, ResNet, ViT, etc.)
-   - Configure data paths in Unity Catalog Volumes
-   - Set training parameters
-4. Save and activate the configuration
-5. Proceed to **📊 Data EDA** to explore your data
-6. Launch training from **🚀 Training** page
-
-## 📋 Features
-
-### 1. ⚙️ Configuration Setup
-
-**Create configurations without writing YAML:**
-- Select from 5 CV tasks (Detection, Classification, Semantic/Instance/Universal Segmentation)
-- Choose from 15+ pre-trained models (DETR, YOLOS, ResNet, ViT, SegFormer, Mask2Former)
-- Intuitive forms for all parameters
-- Real-time validation
-- Load and edit existing configurations
-
-**Key Features:**
-- Smart defaults based on model selection
-- Template configurations
-- YAML preview and download
-- Configuration versioning
-
-### 2. 📊 Data EDA
-
-**Explore your dataset before training:**
-- Dataset statistics (image counts, size distribution)
-- Class distribution visualization
-- Sample image viewer
-- Data quality validation
-- Annotation validation (for detection/segmentation)
-
-**Supported Data Formats:**
-- COCO JSON (for detection/segmentation)
-- ImageFolder (for classification)
-- Delta Tables
-- Unity Catalog Volumes
-
-### 3. 🚀 Training
-
-**Launch and monitor training jobs:**
-- One-click job submission
-- AI Runtime accelerator selection (A10, H100, 8xH100, 8xB300)
-- Real-time training monitoring
-- Live metrics visualization (loss, accuracy, mAP)
-- Training progress tracking
-- Job control (cancel, pause, resume)
-
-**Distributed Training:**
-- Single-node multi-GPU (DDP)
-- Multi-node with Ray (optional)
-- Automatic GPU detection
-
-### 4. 📈 Evaluation
-
-**Comprehensive model analysis:**
-- Task-specific metrics (Accuracy, mAP, mIoU)
-- Metric history visualization
-- Model comparison
-- Error analysis
-- Confusion matrices
-- Per-class performance
-
-**Export Capabilities:**
-- PDF/HTML/Markdown reports
-- Metric exports (JSON, CSV)
-- Visualization downloads
-
-### 5. 📦 Model Registration
-
-**Register models to Unity Catalog:**
-- Model versioning
-- Model cards with metadata
-- Stage management (None, Staging, Production)
-- Tags and descriptions
-- Lineage tracking
-
-**Features:**
-- Browse registered models
-- Version comparison
-- Model promotion workflows
-- Automatic PyFunc wrapping
-
-### 6. 🌐 Deployment
-
-**Deploy to production:**
-- Databricks Model Serving endpoints
-- Workload size selection (Small/Medium/Large)
-- Scale-to-zero configuration
-- Endpoint monitoring
-- Batch inference jobs
-
-**Deployment Options:**
-- Real-time serving endpoints
-- Batch inference on Delta tables
-- Multiple endpoint management
-
-### 7. 🎮 Inference Playground
-
-**Interactive model testing:**
-- Single image upload and inference
-- Batch image processing
-- URL-based inference
-- Real-time visualization
-- Confidence threshold adjustment
-- Result downloads (images + JSON)
-
-**Visualization:**
-- Detection: Bounding boxes with labels
-- Classification: Top-K predictions with confidence
-- Segmentation: Colored mask overlays
-
-### 8. 📜 History & Management
-
-**Track all activities:**
-- Complete activity timeline
-- Pipeline analytics
-- Resource usage tracking
-- User preferences
-- Data export/import
-
-**Analytics:**
-- Training run statistics
-- Model performance trends
-- Cost tracking
-- Activity distribution
-
-## 🏗️ Architecture
-
-### Directory Structure
-
-```
-lakehouse_app/
-├── app.yaml                    # App configuration
-├── requirements.txt            # Dependencies
-├── app.py                      # Main entry point
-├── .streamlit/
-│   └── config.toml            # Streamlit config
-├── pages/                     # Multi-page app
-│   ├── 1_⚙️_Config_Setup.py
-│   ├── 2_📊_Data_EDA.py
-│   ├── 3_🚀_Training.py
-│   ├── 4_📈_Evaluation.py
-│   ├── 5_📦_Model_Registration.py
-│   ├── 6_🌐_Deployment.py
-│   ├── 7_🎮_Inference.py
-│   └── 8_📜_History.py
-├── utils/                     # Core utilities
-│   ├── config_generator.py   # YAML generation
-│   ├── databricks_client.py  # Jobs/MLflow API
-│   └── state_manager.py      # Session state
-└── components/                # UI components
-    ├── config_forms.py        # Form builders
-    ├── visualizations.py      # Charts
-    ├── image_viewer.py        # Image display
-    └── metrics_display.py     # Metrics UI
+    CLIENT -- "save config" --> VOL
+    CLIENT -- "launch training" --> JOBS --> AIR
+    AIR --> ML
+    AIR --> VOL
+    CLIENT -- "dashboards, comparison" --> ML
+    CLIENT -- register --> REG
+    CLIENT -- "deploy, query" --> EP
+    CLIENT -- monitor --> SYS
 ```
 
-### Technology Stack
+**Launching training.** An `ai_runtime_task` can't be given arguments. To launch a run, the app therefore:
 
-- **Frontend**: Streamlit 1.31.0
-- **Visualization**: Plotly, Altair, Matplotlib
-- **Backend Integration**: Databricks SDK, MLflow
-- **Data Processing**: PySpark, PyArrow, Pandas
-- **ML Frameworks**: PyTorch, Transformers, Lightning
-- **Image Processing**: Pillow, OpenCV
+1. saves the config to a Volume path;
+2. packages the project folder as a tarball (`code_source_path` must be a tarball);
+3. writes a small per-job script that runs `jobs/train.py` with that config;
+4. creates a job with one `ai_runtime_task` on the accelerator you chose, placed in the config's MLflow experiment.
 
-## 🔧 Configuration
+The run then behaves exactly like `databricks air run -f air/train.yaml`: one DDP process per GPU, a Volume-backed resume, and the run manifest in `output.results_dir`.
 
-### Unity Catalog Setup
+## Pages
 
-1. **Create a catalog and schema:**
-   ```sql
-   CREATE CATALOG IF NOT EXISTS main;
-   CREATE SCHEMA IF NOT EXISTS main.cv_models;
-   ```
+| Page | What it does |
+|---|---|
+| ⚙️ **Config Setup** | Build a config from forms (task, model, data paths, training and serving settings), preview the YAML, save it to a Volume and set it as active. Existing YAML files can also be loaded, including ones that use `data.hub_dataset`. |
+| 📊 **Data EDA** | Scan a Volume dataset: image counts and sizes, class distribution, annotated samples (COCO boxes and masks), and validation of annotations against images. |
+| 🚀 **Training** | Pick an accelerator (A10, H100, 8×H100, 8×B300) and launch the job described above. Follow its state and live MLflow metrics, cancel it, and keep a history of launched runs. |
+| 📈 **Evaluation** | Load runs from the experiment, view their metrics and evaluation outputs, compare runs side by side, and download a JSON or Markdown report. |
+| 📦 **Model Registration** | Register a run's model to Unity Catalog with a description and tags, and browse registered models and versions. |
+| 🌐 **Deployment** | Create or update a Model Serving endpoint (workload size, scale-to-zero), list active endpoints, smoke-test or delete them. |
+| 🎮 **Inference** | Send an uploaded image, a batch of images or an image URL to an endpoint, and view the boxes, labels or masks it returns. |
+| 📜 **History** | An activity log of this app session, simple analytics, preferences, and export/import of the app's local state. |
+| 📡 **Monitoring** | Endpoint health, request volume, latency and errors, and the predicted class distribution, read from system tables. |
 
-2. **Create a volume for data storage:**
-   ```sql
-   CREATE VOLUME IF NOT EXISTS main.cv_models.cv_data;
-   ```
+## Deploying the app
 
-3. **Organize your data:**
-   ```
-   /Volumes/main/cv_models/cv_data/
-   ├── data/
-   │   ├── train/
-   │   ├── val/
-   │   └── test/
-   ├── configs/
-   ├── checkpoints/
-   └── results/
-   ```
+**You need:** a workspace with Databricks Apps, AI Runtime and Unity Catalog, plus a Volume for configs and data. The repository must be in the workspace as a Git folder, because training jobs are built from it.
 
-### Environment Variables
-
-Set in `app.yaml` or `.streamlit/config.toml`:
-
-```toml
-[server]
-headless = true
-port = 8080
-
-[theme]
-primaryColor = "#FF3621"
-backgroundColor = "#FFFFFF"
-```
-
-## 📊 Supported Tasks & Models
-
-### Object Detection
-- **Models**: DETR (ResNet-50/101), YOLOS (Tiny/Small)
-- **Metrics**: mAP, mAP@50, mAP@75, Per-class AP
-- **Data Format**: COCO JSON
-
-### Image Classification
-- **Models**: ResNet-50, ViT-Base, ConvNeXT, Swin Transformer
-- **Metrics**: Accuracy, Precision, Recall, F1, Confusion Matrix
-- **Data Format**: ImageFolder structure
-
-### Semantic Segmentation
-- **Models**: SegFormer (B0/B1), MiT-B0, Mask2Former
-- **Metrics**: mIoU, Pixel Accuracy, Per-class IoU
-- **Data Format**: Masks + Images
-
-### Instance Segmentation
-- **Models**: Mask2Former (Swin-Base/Small)
-- **Metrics**: AP, AP@50, AP@75, Per-class AP
-- **Data Format**: COCO JSON
-
-### Universal Segmentation
-- **Models**: Mask2Former Panoptic
-- **Metrics**: PQ, mIoU, Combined metrics
-- **Data Format**: COCO Panoptic JSON
-
-## 🔌 Integration with Existing Codebase
-
-The app seamlessly integrates with your existing CV framework:
-
-1. **Uses existing jobs**: Calls `jobs/model_training.py` and `jobs/model_registration_deployment.py`
-2. **Leverages configs**: Generates YAML compatible with your `configs/` directory
-3. **MLflow integration**: Connects to your MLflow experiments
-4. **Unity Catalog**: Reads/writes to your volumes and tables
-
-## 💡 Best Practices
-
-### Configuration
-- Use descriptive names for configs
-- Store configs in Unity Catalog Volumes
-- Version your configurations
-- Test with small datasets first
-
-### Training
-- Start with small models for testing
-- Monitor resource usage
-- Use early stopping
-- Save checkpoints to volumes
-
-### Data
-- Validate data before training
-- Check class distribution
-- Use augmentation for small datasets
-- Store data in Unity Catalog Volumes
-
-### Deployment
-- Test endpoints before production
-- Enable scale-to-zero for cost savings
-- Monitor endpoint metrics
-- Use batch inference for large datasets
-
-## 🐛 Troubleshooting
-
-### Common Issues
-
-**1. "No active configuration found"**
-- Solution: Create or load a configuration in the Config Setup page
-
-**2. "Job submission failed"**
-- Check the project path is correct
-- Verify the AI Runtime preview is enabled for the workspace
-- Ensure GPU quota is available
-
-**3. "Cannot access data path"**
-- Verify Unity Catalog permissions
-- Check volume paths are correct
-- Ensure data exists at specified paths
-
-**4. "MLflow experiment not found"**
-- Use absolute workspace paths (e.g., `/Users/email@company.com/experiments`)
-- Create experiment manually if needed
-
-### Debug Mode
-
-Enable debug logging in Streamlit:
 ```bash
-streamlit run app.py --logger.level=debug
+# From the repository root
+databricks sync ./lakehouse_app /Workspace/Users/<you>/cv-accelerator-app
+databricks apps create cv-accelerator
+databricks apps deploy cv-accelerator \
+    --source-code-path /Workspace/Users/<you>/cv-accelerator-app
 ```
 
-## 🤝 Contributing
+`app.yaml` starts Streamlit headless and keeps XSRF protection on, because the app launches jobs, registers models and creates endpoints on the user's behalf. Grant the users or the app's identity:
 
-To extend the app:
+| Resource | Permission |
+|---|---|
+| Volume holding configs, data and results | `READ VOLUME`, `WRITE VOLUME` |
+| Workspace folder holding the repository | `CAN READ` (to package it for jobs) |
+| Jobs | permission to create and run jobs; AI Runtime enabled |
+| MLflow experiment | `CAN EDIT` |
+| Catalog / schema for models | `USE CATALOG`, `USE SCHEMA`, `CREATE MODEL` |
+| Serving endpoints | `CAN MANAGE` to create them, `CAN QUERY` to test them |
+| `system.serving` tables | `SELECT`, for the Monitoring page |
 
-1. **Add new pages**: Create new files in `pages/` directory
-2. **Add utilities**: Extend classes in `utils/` directory
-3. **Add components**: Create reusable UI in `components/` directory
-4. **Update config generator**: Add new models/tasks in `config_generator.py`
+To run it locally against a workspace, configure the Databricks CLI and run `pip install -r requirements.txt && streamlit run app.py`.
 
-## 📝 License
+## Limitations
 
-This Lakehouse App is part of the Databricks Computer Vision Reference Implementation.
+- **Batch inference** on the Deployment page is a placeholder: it collects the inputs but does not submit a job yet. Use the endpoint, or `notebooks/03_model_evaluation.py`, for bulk predictions.
+- **Hub datasets** can be trained from a loaded YAML config, but the forms and the Data EDA page work with Volume paths only.
+- The app launches **training** only. Evaluation and deployment pages work on runs and models that already exist. For the full train → evaluate → deploy pipeline with its environment isolation, use the bundle (`databricks bundle run cv_training_pipeline`).
+- History, preferences and the run list live in the app session's local state, not in a shared store.
 
-## 🙏 Acknowledgments
+## Further reading
 
-Built on top of:
-- Databricks Lakehouse Platform
-- Streamlit framework
-- PyTorch Lightning
-- HuggingFace Transformers
-- MLflow
-
-## 📚 Additional Resources
-
-- [Databricks Lakehouse Apps Documentation](https://docs.databricks.com/en/apps/index.html)
-- [Unity Catalog Guide](https://docs.databricks.com/en/data-governance/unity-catalog/index.html)
-- [Model Serving Documentation](https://docs.databricks.com/en/machine-learning/model-serving/index.html)
-- [MLflow on Databricks](https://docs.databricks.com/en/mlflow/index.html)
-
-## 🆘 Support
-
-For issues or questions:
-1. Check the troubleshooting section
-2. Review existing configurations
-3. Consult the main CV framework documentation
-4. Contact your Databricks representative
-
----
-
-**Version**: 1.0.0  
-**Last Updated**: October 2025  
-**Maintained by**: Databricks CV Team
-
+- [QUICK_START.md](QUICK_START.md): a guided first run through the pages.
+- [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md): deployment, permissions and operations in more detail.
+- [TROUBLESHOOTING.md](TROUBLESHOOTING.md): common errors.
+- The framework itself: [README](../README.md) and [GETTING_STARTED](../GETTING_STARTED.md).

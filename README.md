@@ -1,145 +1,308 @@
 # Databricks CV Accelerator
 
-A production-ready framework for fine-tuning computer vision models on Databricks. Drop in a config, point it at your data, and get a trained, evaluated, and deployed model — with full MLflow tracking, multi-GPU support, and a Streamlit UI.
+Fine-tune **Hugging Face vision models** for detection, classification and segmentation on **Databricks AI Runtime** (serverless GPUs) and come out with a governed Unity Catalog model behind a Model Serving endpoint. One YAML config drives the whole pipeline: train, evaluate, register, deploy and monitor. There are no clusters to manage.
 
-## Why This Framework
+Start from any `AutoModelFor{ObjectDetection, ImageClassification, SemanticSegmentation, UniversalSegmentation}` checkpoint on the Hub. Training data can be COCO annotations, an ImageFolder or mask PNGs in a Volume, or a Hugging Face Hub dataset. Gated or private repos use a token kept in a Databricks secret, and the trained model can optionally be pushed back to the Hub.
 
-Fine-tuning CV models on Databricks involves gluing together data loading, HuggingFace models, distributed training, experiment tracking, model packaging, and serving. This framework does it for you:
+```yaml
+# configs/classification_vit_hub_beans_config.yaml, abridged: nothing to upload first
+model:
+  model_name: google/vit-base-patch16-224-in21k   # any Hub checkpoint, or a /Volumes snapshot
+  task_type: classification
+  num_classes: 3
+data:
+  hub_dataset: AI-Lab-Makerere/beans              # or train_data_path + val_data_path
+  label_column: labels                            # its ClassLabel names become the served labels
+```
 
-- **Config-driven.** One YAML file controls the entire pipeline — model, data, training, serving. No boilerplate code to write.
-- **COCO as the standard data framework.** MS COCO (`pycocotools`) is the unified annotation layer. A single `instances_*.json` can drive both detection and segmentation. The shared `COCODataSource` class wraps `pycocotools.COCO` with task-specific accessors — bounding boxes for detection, `annToMask()` for instance masks, flattened class maps for semantic segmentation. COCO panoptic and ADE20K-style masks are supported as alternatives.
-- **Model adapters as config, not class hierarchies.** Each model family's quirks — pixel mask requirements, box format, output attributes, model API type — are captured in a lightweight dataclass (`DetectionFamilyConfig`, `SegmentationFamilyConfig`). A `detect_*_family()` function selects the right config by substring matching on the model name. Adding a new architecture means adding a dict entry — no new class, no inheritance.
-- **Task-agnostic.** Detection, classification, and segmentation work today. Add new tasks by implementing a single class. The engine, evaluation, serving, and monitoring layers all adapt automatically.
-- **Built for Databricks AI Runtime.** Trains on serverless GPUs (A10, H100, 8xH100, 8xB300) with no clusters to manage. Unity Catalog Volumes hold the data, MLflow tracks runs, Model Serving deploys, and system tables feed monitoring.
-- **Multi-GPU out of the box.** On an 8-GPU node training runs one process per GPU under real DDP — relaunched under `torchrun` from a job, or through `serverless_gpu`'s `@distributed` from a notebook. Multi-node works the same way.
-- **Full lifecycle.** Train, evaluate (mAP/accuracy + error analysis + latency benchmarks), register to Unity Catalog, deploy to Model Serving, and monitor — all from the same framework.
+## Contents
 
-## What You Can Do
+- [What it covers](#what-it-covers)
+- [Quick start](#quick-start)
+- [Architecture](#architecture)
+- [Working with the Hugging Face Hub](#working-with-the-hugging-face-hub)
+- [Data formats](#data-formats)
+- [Models](#models)
+- [Extending](#extending)
+- [Running on AI Runtime](#running-on-ai-runtime)
+- [Project structure](#project-structure)
+- [Testing](#testing)
 
-| Task | Models | Data Format | Eval Metric |
+## What it covers
+
+| Task | Models | Data | Eval metric |
 |---|---|---|---|
-| Object Detection | DETR, Conditional DETR, RT-DETR, YOLOS, any `AutoModelForObjectDetection` | COCO instances JSON | mAP |
-| Image Classification | ViT, ResNet, any `AutoModelForImageClassification` | ImageFolder (class_name/image.jpg) | Accuracy, F1 |
-| Segmentation | SegFormer, Mask2Former, OneFormer, MaskFormer, UperNet, BEiT, DPT | COCO instances, COCO panoptic, or ADE20K masks | mIoU |
+| Object detection | DETR, Conditional DETR, Deformable DETR, RT-DETR, YOLOS, any `AutoModelForObjectDetection` | COCO instances JSON, or a Hub dataset with `objects` | mAP (COCOeval) |
+| Image classification | ViT, ConvNeXt, Swin, ResNet, any `AutoModelForImageClassification` | ImageFolder (`class/image.jpg`), or a Hub dataset | Accuracy, macro P/R/F1 |
+| Segmentation | SegFormer, Mask2Former, MaskFormer, OneFormer, UperNet, BEiT, DPT | COCO instances, COCO panoptic, ADE20K-style masks, or a Hub dataset | mIoU |
 
-To switch models, change two lines:
+| You bring (Hugging Face) | It runs on (Databricks) | You get |
+|---|---|---|
+| A Hub checkpoint, or a snapshot of one in a UC Volume | AI Runtime GPUs (A10 → 8×B300), one DDP process per GPU | An MLflow run with metrics, checkpoints, the model and its image processor |
+| A Hub dataset, or images and annotations in a Volume | Volume inputs staged to local disk once per node | A UC model version with alias `champion` |
+| A Hub token, for gated or private repos | A Databricks secret, read once per node | A Model Serving endpoint that returns class names, plus a monitoring job |
+
+Switching models usually means changing one line:
 
 ```yaml
 model:
-  model_name: "nvidia/segformer-b3-finetuned-ade-512-512"  # any HF model
-  task_type: segmentation                                    # or "detection", "classification"
+  model_name: nvidia/segformer-b3-finetuned-ade-512-512   # any HF checkpoint
+  task_type: segmentation                                  # detection | classification | segmentation
 ```
+
+## Quick start
+
+**Prerequisites:** a workspace with [AI Runtime](https://docs.databricks.com/aws/en/machine-learning/ai-runtime/) and serverless compute, Unity Catalog (a Volume, plus a catalog and schema you can register models in), Model Serving, and Databricks CLI 1.6.0 or newer (for `ai_runtime_task` in bundles). **[GETTING_STARTED.md](GETTING_STARTED.md)** walks through it step by step.
+
+```bash
+# 1. Pick a config and fill in its <catalog>/<schema>/<volume> placeholders.
+#    output.results_dir must be a Volume path: every stage reads the run manifest there.
+cp configs/classification_vit_hub_beans_config.yaml configs/my_config.yaml
+
+# 2. Train on AI Runtime from your laptop ...
+databricks air run -f air/train.yaml --watch \
+    --override env_variables.CV_CONFIG_PATH=configs/my_config.yaml
+
+# ... evaluate the model that run produced ...
+databricks air run -f air/evaluate.yaml --watch \
+    --override env_variables.CV_CONFIG_PATH=configs/my_config.yaml
+
+# ... and register and deploy it.
+python jobs/deploy.py --config_path configs/my_config.yaml \
+    --model_name main.cv.beans_vit --endpoint_name beans-vit
+```
+
+Or run the whole pipeline as a job. Choose the config in `jobs/air/pipeline.env`, then:
+
+```bash
+databricks bundle deploy --target dev
+databricks bundle run cv_training_pipeline --target dev
+```
+
+To work interactively, open `notebooks/01`–`05` on AI Runtime with the **AI v6** environment. Or use the Streamlit app in [`lakehouse_app/`](lakehouse_app/README.md), which covers the same lifecycle from a browser.
 
 ## Architecture
 
-```
-Config YAML ─→ PipelineConfig (Pydantic) ─→ TrainingEngine ─→ CVTrainer (HF Trainer)
-                                                │
-                                   TaskRegistry │ dispatches to:
-                                                ├── DetectionTask
-                                                ├── ClassificationTask
-                                                └── SegmentationTask
-```
+### System overview
 
-The framework separates **what** (task-specific logic) from **how** (training loop, evaluation, serving):
+```mermaid
+flowchart LR
+    subgraph IN["Inputs"]
+        direction TB
+        HFM["Hugging Face checkpoint<br/>or its Volume snapshot"]
+        HFD["Hub dataset, or images +<br/>annotations in a Volume"]
+        SEC["Databricks secret<br/>(Hub token)"]
+    end
 
-- **Tasks** (`src/tasks/`) provide model loading, data handling, loss, and eval metrics
-- **Engine** (`src/engine/`) runs the training loop and DDP — task-agnostic
-- **Evaluation** (`src/evaluation/`) runs standalone eval, error analysis, benchmarks — task-aware
-- **Serving** (`src/serving/`) wraps models as PyFunc for Model Serving — task-aware
-- **Monitoring** (`src/monitoring/`) queries system tables for endpoint observability
+    subgraph AIR["AI Runtime · serverless GPU"]
+        direction LR
+        TR["train"] --> EV["evaluate"]
+    end
 
-## Project Structure
+    subgraph STATE["Shared state"]
+        direction TB
+        ML[("MLflow run<br/>metrics · model · processor")]
+        VOL[("UC Volume<br/>checkpoints · run manifest")]
+    end
 
-```
-src/
-├── config/schema.py              # Pydantic v2 config + YAML loader
-├── registry.py                   # TaskRegistry (@register decorator)
-├── engine/
-│   ├── engine.py                 # TrainingEngine: config → train → metrics
-│   ├── launch.py                 # torchrun relaunch from AI Runtime's node variables
-│   ├── trainer.py                # CVTrainer (HF Trainer + task hooks)
-│   └── callbacks.py              # Volume checkpoints, resume, early stopping
-├── tasks/
-│   ├── detection/                # DetectionTask, COCO dataset, config-driven adapters
-│   ├── classification/           # ClassificationTask, ImageFolder dataset
-│   └── segmentation/             # SegmentationTask, COCO + ADE20K datasets, config-driven adapters
-├── evaluation/
-│   └── engine.py                 # EvaluationEngine: metrics, error analysis, benchmarks
-├── serving/
-│   ├── pyfunc.py                 # Detection, Classification, Segmentation PyFunc models
-│   ├── registration.py           # register_model() → Unity Catalog
-│   └── deployment.py             # deploy_endpoint() → Model Serving
-├── monitoring/
-│   └── endpoint_monitor.py       # Health, request metrics, prediction distribution
-└── utils/
-    ├── coco.py                   # COCODataSource: shared pycocotools wrapper for all tasks
-    ├── coco_eval.py              # COCOeval wrappers for standardized COCO metrics
-    ├── environment.py            # Process topology, GPU count, /Volumes → local staging
-    └── manifest.py               # Run manifest: training → evaluate/deploy hand-off
+    subgraph CPU["Serverless CPU"]
+        direction TB
+        RD["register_and_deploy"]
+        MON["monitor<br/>(scheduled)"]
+    end
 
-jobs/
-├── train.py                      # Training CLI (fans out one process per GPU)
-├── evaluate.py                   # Evaluation CLI
-├── deploy.py                     # Registration + deployment CLI
-├── monitor.py                    # Monitoring report CLI
-└── air/                          # Node-level command scripts for AI Runtime tasks
+    REG["Unity Catalog<br/>model version · champion"]
+    EP["Model Serving<br/>endpoint"]
+    OUT["Hugging Face repo<br/>(optional push)"]
 
-air/                              # `databricks air run` workload configs
-databricks.yml                    # Bundle: AI Runtime train/eval + serverless deploy/monitor
-
-notebooks/
-├── 01_data_exploration.py        # EDA: stats, class distribution, quality checks
-├── 02_model_training.py          # Interactive training
-├── 03_model_evaluation.py        # Evaluation + error analysis
-├── 04_model_deployment.py        # PyFunc test → register → deploy → smoke test
-└── 05_model_monitoring.py        # Endpoint health + metrics + alerts
-
-configs/                          # YAML configs per model
-lakehouse_app/                    # Streamlit UI (9 pages, full lifecycle)
+    IN --> TR
+    AIR <-.-> STATE
+    EV --> RD --> REG --> EP
+    EP -. system tables .-> MON
+    TR -. push_to_hub .-> OUT
 ```
 
-## Quick Start
+Training and evaluation run as `ai_runtime_task`s on GPUs. Registration, deployment and monitoring run on serverless CPU, so waiting for an endpoint never holds a GPU. Both GPU stages log to the one MLflow run that training created.
 
-See **[GETTING_STARTED.md](GETTING_STARTED.md)** for the full setup guide. The short version:
+### The pipeline and its hand-off
+
+An `ai_runtime_task` takes no arguments and cannot pass task values. Two small files therefore connect the stages. `jobs/air/pipeline.env` chooses the config. A **run manifest** in `output.results_dir` carries the trained model to the later stages.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant ENV as pipeline.env
+    participant T as train (GPU)
+    participant E as evaluate (GPU)
+    participant D as register_and_deploy (CPU)
+    participant M as run_manifest.json
+    participant F as MLflow · UC · Serving
+
+    ENV->>T: CV_CONFIG_PATH
+    T->>F: metrics, model + image processor, in the AI Runtime run
+    T->>M: run_id, run_name, experiment_id, model_uri, task_type
+    M->>E: which model to evaluate
+    E->>F: mAP / accuracy / mIoU, error analysis, latency
+    M->>D: model_uri, task_type, run_name
+    D->>D: refuse a manifest from another target's run
+    D->>F: wrap as task PyFunc, validate, register (alias champion)
+    D->>F: deploy, wait until the new version is READY, smoke-test
+```
+
+The `dev`, `staging` and `prod` targets each have their own experiment, UC model and endpoint, so a dev run cannot move prod's `champion` alias. Deploy refuses a manifest unless the training run that wrote it is `<target>-train`. It also waits for the endpoint to report the new version as ready: a failed or cancelled config update fails the job instead of passing on the old version.
+
+### Inside the training stage
+
+```mermaid
+flowchart TB
+    CFG["YAML config"] --> PC["PipelineConfig<br/>(Pydantic v2, validated)"] --> ENG["TrainingEngine"]
+    ENG --> STG["once per node: Hub token from secret,<br/>stage /Volumes to local disk or prefetch Hub dataset"]
+    STG --> TASKS
+
+    subgraph TASKS["TaskRegistry picks one task"]
+        direction LR
+        DET["detection"] ~~~ CLS["classification"] ~~~ SEG["segmentation"]
+    end
+
+    subgraph DATA["Datasets"]
+        direction LR
+        COCO["COCO instances / panoptic"] ~~~ IMF["ImageFolder · mask PNGs"] ~~~ HUBDS["Hugging Face Hub"]
+    end
+
+    subgraph ADAPT["Model family (from config.json model_type)"]
+        direction LR
+        PROC["image processor<br/>sized as it expects"] ~~~ IA["input adapter<br/>targets in the family's format"] ~~~ OA["output adapter<br/>post-processing for metrics + serving"]
+    end
+
+    TASKS --> DATA --> ADAPT --> TRN["CVTrainer (HF Trainer)<br/>DDP · resume from Volume checkpoint"]
+    TRN --> NAMES["class names from the data<br/>written into id2label"]
+    NAMES --> ART["model + processor artifacts"]
+    ART --> MLF[("MLflow run")]
+    ART --> MAN["run manifest"]
+    ART -. optional .-> PUSH["push to the Hub"]
+```
+
+The engine and trainer know nothing task-specific. Each task supplies its model, datasets, collate function, optimizer, loss and evaluation. The model-family adapters capture what differs between architectures.
+
+### How a model family is chosen
+
+```mermaid
+flowchart LR
+    CK["model.model_name<br/>Hub id or /Volumes path"] --> CJ{"config.json<br/>readable?"}
+    CJ -- yes --> MT{"model_type has<br/>a family entry?"}
+    CJ -- no --> NM{"name contains<br/>a family key?"}
+    MT -- yes --> FAM["that family"]
+    MT -- no --> NM
+    NM -- yes --> FAM
+    NM -- no --> DEF["default<br/>DETR-style targets (detection)<br/>semantic (segmentation)"]
+```
+
+The checkpoint's own `model_type` decides, so a snapshot at `/Volumes/.../base_model` or a fine-tune called `acme/ppe-detector` gets the right adapter. Detectors without an entry (Deformable DETR, DAB-DETR, D-FINE, ...) train through the default, because every transformers detector takes normalised `cx, cy, w, h` boxes with `class_labels`.
+
+### Multi-GPU
+
+```mermaid
+flowchart LR
+    A["AI Runtime starts<br/>jobs/train.py on each node"] --> B{"LOCAL_RANK set?"}
+    B -- "yes: already a worker" --> W["train on this GPU"]
+    B -- no --> C["read Hub token · stage data<br/>(once per node)"]
+    C --> D{"GPUs × nodes > 1?"}
+    D -- no --> S["train in this process"]
+    D -- yes --> T["relaunch under torchrun<br/>with the staged config"]
+    T --> W
+    W --> R0["rank 0 logs into the run<br/>AI Runtime created"]
+```
+
+Real DDP needs one process per GPU. A single process that sees several GPUs gets `nn.DataParallel`, which is slower and treats `batch_size` as the total batch. Validation metrics are gathered from every rank before they are reported. In a notebook, `TrainingEngine.train()` fans out with `serverless_gpu`'s `@distributed`. `--num_gpus 1` forces a single process.
+
+## Working with the Hugging Face Hub
+
+### Gated and private repos
+
+Store a read token as a Databricks secret and give the job's identity read access to it:
 
 ```bash
-# 1. Clone
-git clone <repo-url> && cd databricks-cv-accelerator
-
-# 2. Pick a config, update paths
-cp configs/classification_vit_config.yaml configs/my_config.yaml
-# Edit data paths (UC Volumes), output.results_dir (a Volume), checkpoint dirs
-
-# 3. Train on AI Runtime serverless GPUs, from your laptop
-databricks air run -f air/train.yaml \
-    --override env_variables.CV_CONFIG_PATH=configs/my_config.yaml --watch
-
-# 4. Evaluate the model that run produced
-databricks air run -f air/evaluate.yaml \
-    --override env_variables.CV_CONFIG_PATH=configs/my_config.yaml --watch
-
-# 5. Register and deploy it
-python jobs/deploy.py --config_path configs/my_config.yaml \
-    --model_name catalog.schema.my_model --endpoint_name my-endpoint
+databricks secrets create-scope hf
+databricks secrets put-secret hf token              # paste the token
+databricks secrets put-acl hf <job-principal> READ  # if the job runs as someone else
 ```
 
-Or run the whole pipeline as a scheduled job with `databricks bundle deploy && databricks bundle run cv_training_pipeline`.
+```yaml
+hub:
+  token_secret: hf/token
+```
 
-The bundle's `dev`, `staging` and `prod` targets each get their own MLflow
-experiment, Unity Catalog model and serving endpoint, so running the dev
-pipeline cannot move prod's `champion` alias or redeploy prod's endpoint. The
-variable defaults name the dev resources; only `prod` opts in to the production
-names. The pipeline config is chosen in one place, `jobs/air/pipeline.env`, and
-every stage reads it. If targets should train different data, give their
-configs different `output.results_dir` values: the deploy step refuses a run
-manifest written by another target's training run rather than deploying it.
+The secret is read once per node through the Databricks SDK and exported as `HF_TOKEN` for `transformers`, `datasets` and `huggingface_hub`, and torchrun workers inherit it. A token already in the environment wins. A gated or missing repo fails with a message naming the fix, not an `OSError` from inside `from_pretrained`.
 
-## Extending the Framework
+### Hub datasets
 
-### Add a New Model (Same Task)
+Set `data.hub_dataset` instead of `train_data_path`/`val_data_path`. Both splits are downloaded once per node before training starts, and every GPU worker reads them from the cache.
 
-For most models, just change `model_name` in your config — if it works with the corresponding HF AutoModel class, it works here:
+```yaml
+data:
+  hub_dataset: cppe-5                 # org/name
+  hub_dataset_config: null            # the dataset's config name, if it has several
+  hub_revision: null                  # pin a commit or tag
+  hub_train_split: train              # any split expression, e.g. train[:90%]
+  hub_val_split: test                 # default: validation
+  image_column: image
+  # classification
+  label_column: label                 # integer ids; a ClassLabel brings its names
+  # detection
+  objects_column: objects             # {bbox: [[...], ...], category: [...]}
+  bbox_key: bbox
+  category_key: category
+  bbox_format: coco                   # coco = [x, y, w, h]; pascal_voc = [x1, y1, x2, y2]
+  # segmentation (semantic)
+  mask_column: annotation             # single-channel, pixel value = class id
+```
+
+Hub samples go through the same augmentation and model-family adapters as files do. Detection boxes are converted to the absolute `[x1, y1, x2, y2]` that the COCO path produces, so nothing downstream can tell the two sources apart.
+
+**Class names.** When the config does not set `model.class_names`, the names that come with the data are written into the model config (`id2label`), so the endpoint returns `"bean_rust"` rather than `LABEL_1`. Those names are a Hub `ClassLabel`'s or an ImageFolder's directory names. A dataset with more classes than `model.num_classes` fails before training, rather than producing out-of-range labels.
+
+### Snapshot a model into a Volume
+
+```bash
+python jobs/download_model.py \
+    --repo_id facebook/detr-resnet-50 \
+    --target_dir /Volumes/main/cv/models/detr-resnet-50 \
+    --revision <commit>
+```
+
+Point `model.model_name` at the target directory. Training then makes no download per run or per node and needs no token, and an upstream push cannot change the weights. Re-running is a no-op, and an interrupted download is redone.
+
+### Publish the result
+
+```yaml
+hub:
+  token_secret: hf/token             # a token with write access
+  push_to_hub: my-org/ppe-detector
+  push_private: true                 # the default
+```
+
+The logged model and its image processor are uploaded after training, and the MLflow run is tagged `hub_repo`. Unity Catalog remains the system of record.
+
+## Data formats
+
+MS COCO (`pycocotools`) is the shared annotation layer. A `COCODataSource` wraps `pycocotools.COCO`, so one `instances_*.json` can drive both detection (boxes) and segmentation (per-instance masks via `annToMask()`).
+
+| Task | Format | Config |
+|---|---|---|
+| Detection | COCO instances | `train_data_path` (images) + `train_annotation_file` (`instances_*.json`), same for `val_` |
+| Classification | ImageFolder | `train_data_path/<class_name>/<image>`, same for `val_data_path` |
+| Segmentation | COCO instances *(preferred)* | as detection. Instance masks are kept for universal models (Mask2Former) and flattened to class maps for semantic models (SegFormer). |
+| Segmentation | COCO panoptic | `train_annotation_file: panoptic_*.json`, with the RGB panoptic PNGs beside it |
+| Segmentation | ADE20K-style masks | no annotation file: `images/0001.jpg` + `masks/0001.png` (pixel value = class id) |
+| Any | Hugging Face Hub | `data.hub_dataset`, as [above](#hub-datasets) |
+
+The segmentation format is detected from the annotation file (`"bbox"` means instances, `"segments_info"` means panoptic). Every format works with every segmentation model.
+
+`/Volumes` inputs are copied to local disk once per node before training (`data.stage_to_local`, on by default). Image datasets are many small files re-read every epoch, which is the access pattern UC Volumes serve worst.
+
+## Models
+
+Any checkpoint that loads with the task's `AutoModel` class should work:
 
 | Task | AutoModel class |
 |---|---|
@@ -148,7 +311,31 @@ For most models, just change `model_name` in your config — if it works with th
 | Segmentation (semantic) | `AutoModelForSemanticSegmentation` |
 | Segmentation (universal) | `AutoModelForUniversalSegmentation` |
 
-For models with non-standard input/output formats, add a family config entry to the appropriate `adapters.py`. Detection example:
+Image processors are sized in the form each one expects. ViT and SegFormer take `height`/`width`. ConvNeXt and CLIP take `shortest_edge` plus a crop. The DETR family takes a shortest/longest edge, which is replaced with a fixed size so batches stay uniform. `model.image_size` sets the size.
+
+### Example configs and families
+
+| Model | Hugging Face ID | Family | Config |
+|---|---|---|---|
+| DETR | `facebook/detr-resnet-50` | `detr` (pixel mask) | `detection_detr_config.yaml` |
+| Conditional DETR | `microsoft/conditional-detr-resnet-50` | `conditional-detr` (pixel mask) | `detection_conditional_detr_config.yaml` |
+| RT-DETR | `PekingU/rtdetr_r50vd` | `rt-detr` | `detection_rtdetr_config.yaml` |
+| YOLOS | `hustvl/yolos-base` | `yolos` | `detection_yolos_config.yaml` |
+| Deformable DETR, DAB-DETR, ... | — | default (DETR-style) | — |
+| ViT | `google/vit-base-patch16-224` | — | `classification_vit_config.yaml` |
+| ViT on a Hub dataset | `google/vit-base-patch16-224-in21k` + `AI-Lab-Makerere/beans` | — | `classification_vit_hub_beans_config.yaml` |
+| SegFormer | `nvidia/segformer-b3-finetuned-ade-512-512` | `segformer` (semantic) | `segmentation_segformer_config.yaml` |
+| Mask2Former | `facebook/mask2former-swin-base-ade-semantic` | `mask2former` (universal) | `segmentation_mask2former*_config.yaml` |
+| MaskFormer, OneFormer | — | universal | — |
+| UperNet, BEiT, DPT | — | semantic | — |
+
+The offline test suite exercises, among others, processors for ViT, ConvNeXt, CLIP and DETR, a Deformable DETR training step through the default family, and family detection from snapshot paths. DETA is not supported: transformers v5 removed it.
+
+## Extending
+
+### A new architecture
+
+For most models, change `model_name` and nothing else. Add a family entry only when an architecture differs from its task's default, in `src/tasks/detection/adapters.py` or `src/tasks/segmentation/adapters.py`. Name the key after the architecture's `model_type`:
 
 ```python
 _FAMILY_CONFIGS["my-arch"] = DetectionFamilyConfig(
@@ -157,24 +344,18 @@ _FAMILY_CONFIGS["my-arch"] = DetectionFamilyConfig(
     output_logits_attr="logits",
     output_boxes_attr="pred_boxes",
 )
-```
 
-Segmentation example:
-
-```python
 _FAMILY_CONFIGS["my-seg-model"] = SegmentationFamilyConfig(
-    model_type="semantic",
-    requires_pixel_mask=False,
+    model_type="universal",            # or "semantic"
+    requires_pixel_mask=True,
     reduce_labels=False,
-    output_logits_attr="logits",
+    output_logits_attr="class_queries_logits",
 )
 ```
 
-Both `detect_detection_family()` and `detect_segmentation_family()` match model names by substring, so `org/my-arch-resnet-50` will automatically use the `"my-arch"` config. No new class needed.
+The key is matched against `config.json`'s `model_type` first (ignoring `-` and `_`) and against the model name second.
 
-### Add a New Task
-
-Create a new directory under `src/tasks/` and implement the task interface:
+### A new task
 
 ```python
 from src.registry import TaskRegistry
@@ -182,6 +363,7 @@ from src.registry import TaskRegistry
 @TaskRegistry.register("depth_estimation")
 class DepthEstimationTask:
     def get_model(self, model_cfg): ...
+    def get_processor(self, model_cfg): ...
     def get_train_dataset(self, config): ...
     def get_val_dataset(self, config): ...
     def get_collate_fn(self): ...
@@ -190,94 +372,11 @@ class DepthEstimationTask:
     def get_eval_fn(self, model_cfg): ...
 ```
 
-Then add `import src.tasks.depth_estimation` to `src/engine/engine.py` and `src/evaluation/engine.py`. The training engine, evaluation pipeline, and job scripts all work automatically.
-
-### Data Formats: COCO-First Architecture
-
-The framework uses **MS COCO as the standard annotation layer** across tasks. A shared `COCODataSource` class wraps `pycocotools.COCO` so that detection and segmentation share annotation parsing, category mapping, and mask decoding. The same `instances_*.json` file can drive both detection (bounding boxes) and segmentation (per-instance masks via `annToMask()`).
-
-Three segmentation data formats are supported, auto-detected from the annotation file:
-
-**1. COCO instances (preferred)** — set `train_annotation_file` to `instances_*.json`:
-
-```
-data/
-├── train2017/                    # images
-├── instances_train2017.json      # same file used for detection
-├── val2017/
-└── instances_val2017.json
-```
-
-This is the recommended path. `pycocotools.annToMask()` extracts per-instance binary masks and composes them into the format HF processors expect. For universal models (Mask2Former), instance-level information is preserved for Hungarian matching loss. For semantic models (SegFormer), masks are flattened to class-index maps automatically.
-
-**2. COCO panoptic** — set `train_annotation_file` to `panoptic_*.json`:
-
-```
-data/
-├── train2017/                    # images
-├── panoptic_train2017/           # RGB-encoded panoptic PNGs
-├── panoptic_train2017.json       # annotation file
-├── val2017/
-├── panoptic_val2017/
-└── panoptic_val2017.json
-```
-
-Use when you specifically need panoptic segmentation (stuff + things) with COCO panoptic-format annotations.
-
-**3. ADE20K-style masks (fallback)** — omit `annotation_file`:
-
-```
-data/train/
-├── images/
-│   ├── 0001.jpg
-│   └── ...
-└── masks/
-    ├── 0001.png                  # single-channel, pixel value = class ID
-    └── ...
-```
-
-Zero-annotation fallback for datasets that only provide semantic mask PNGs.
-
-All three formats work with all segmentation models. The framework auto-detects the annotation type by inspecting the JSON structure (`"bbox"` → instances, `"segments_info"` → panoptic).
-
-## Supported Models
-
-### Detection
-
-| Model | HuggingFace ID | Config |
-|---|---|---|
-| DETR | `facebook/detr-resnet-50` | `detection_detr_config.yaml` |
-| Conditional DETR | `microsoft/conditional-detr-resnet-50` | `detection_conditional_detr_config.yaml` |
-| RT-DETR | `PekingU/rtdetr_r50vd` | `detection_rtdetr_config.yaml` |
-| YOLOS | `hustvl/yolos-base` | `detection_yolos_config.yaml` |
-
-DETA is not supported: it was deprecated upstream and removed in transformers v5.
-
-### Classification
-
-| Model | HuggingFace ID | Config |
-|---|---|---|
-| ViT | `google/vit-base-patch16-224` | `classification_vit_config.yaml` |
-| Any `AutoModelForImageClassification` model works — just change `model_name`. |
-
-### Segmentation
-
-| Model | HuggingFace ID | Type | Config |
-|---|---|---|---|
-| SegFormer | `nvidia/segformer-b3-finetuned-ade-512-512` | Semantic | `segmentation_segformer_config.yaml` |
-| Mask2Former | `facebook/mask2former-swin-base-ade-semantic` | Universal | `segmentation_mask2former_config.yaml` |
-| OneFormer | `shi-labs/oneformer_ade20k_swin_large` | Universal | — |
-| MaskFormer | `facebook/maskformer-swin-large-ade` | Universal | — |
-| UperNet | `openmmlab/upernet-swin-base` | Semantic | — |
-| BEiT | `microsoft/beit-base-finetuned-ade-640-640` | Semantic | — |
-| DPT | `Intel/dpt-large-ade` | Semantic | — |
+Import the module in `src/engine/engine.py` and `src/evaluation/engine.py`, and add a PyFunc wrapper in `src/serving/pyfunc.py`. The engine, evaluation, registration and job scripts need no other change. Use `src.utils.hub_datasets.load_hub_split` to give the task Hub datasets.
 
 ## Running on AI Runtime
 
-The framework targets [Databricks AI Runtime](https://docs.databricks.com/aws/en/machine-learning/ai-runtime/)
-with the **Databricks AI environment v6** (`databricks_ai_v6`: Python 3.12,
-torch 2.11, transformers 5, MLflow 3). The only extra packages are the three in
-`requirements_runtime.txt`, which every job definition installs.
+Jobs start from the **Databricks AI environment v6** (`databricks_ai_v6`: Python 3.12, torch, transformers 5, MLflow 3). `requirements_runtime.txt` adds pycocotools, timm, albumentations and datasets, and a test keeps that list identical in the bundle and in `air/`.
 
 | Where | How | Multi-GPU |
 |---|---|---|
@@ -285,54 +384,55 @@ torch 2.11, transformers 5, MLflow 3). The only extra packages are the three in
 | Scheduled job | `databricks.yml` (`ai_runtime_task`) | same |
 | Notebook | attach to AI Runtime, `TrainingEngine(config).train()` | `serverless_gpu` `@distributed` |
 
-**One process per GPU.** Real DDP needs one process per GPU; a single process
-that sees several gets `nn.DataParallel`, which is slower and treats
-`batch_size` as the total rather than per-GPU batch. `jobs/train.py` therefore
-checks how many processes the node needs (every GPU on it, times `NUM_NODES`)
-and, if more than one, relaunches itself under `torchrun` — standalone on one
-node, c10d rendezvous on AI Runtime's `MASTER_ADDR`/`MASTER_PORT` across nodes.
-Pass `--num_gpus 1` to debug in a single process.
+| `accelerator_type` | GPUs |
+|---|---|
+| `GPU_1xA10` (default) | 1 × A10, 24 GB |
+| `GPU_1xH100` | 1 × H100, 80 GB |
+| `GPU_8xH100` | 8 × H100, one DDP process per GPU |
+| `GPU_8xB300` | 8 × B300, one DDP process per GPU (Public Preview) |
 
-**Data.** `/Volumes` inputs are copied to local disk once per node, in
-parallel, before training (`data.stage_to_local`, on by default). Image
-datasets are many small files re-read every epoch, the pattern UC Volumes serve
-worst.
+**MLflow.** AI Runtime creates the run for CLI, bundle and `@distributed` runs and hands it over as `MLFLOW_RUN_ID`. Training logs into that run, so its experiment (`experiment_name` in `air/*.yaml`, `experiment` in the bundle) is where results land.
 
-**MLflow.** AI Runtime creates the MLflow run for CLI, bundle and
-`@distributed` runs and hands it over as `MLFLOW_RUN_ID`; training logs into
-that run, so its experiment (`experiment_name` in `air/*.yaml`, `experiment` in
-the bundle) is where results land.
+**Long runs and retries.** Set `training.volume_checkpoint_dir` and `training.resume_from_checkpoint: latest`. Checkpoints are copied atomically into the Volume, and a retried task resumes from the newest complete one.
 
-**Long runs and retries.** Jobs run for at most 14 days (CLI) or 2 days
-(notebook), GPUs are on demand, and AI Runtime retries failed CLI runs. Set
-`training.volume_checkpoint_dir` to a fresh Volume path and
-`training.resume_from_checkpoint: latest`: the first attempt trains from
-scratch and every retry resumes from the newest complete checkpoint.
+## Project structure
 
-**Pipeline hand-off.** AI Runtime tasks cannot pass job task values, so training
-writes `run_manifest.json` (run ID and model URI) to `output.results_dir`.
-`jobs/evaluate.py` and `jobs/deploy.py` read it when no model is given; make
-`results_dir` a Volume path so every task sees it.
+```
+src/
+├── config/schema.py              # Pydantic v2 config (model, data, hub, training, mlflow, serving, ...)
+├── registry.py                   # TaskRegistry
+├── engine/                       # TrainingEngine, torchrun relaunch, CVTrainer, Volume checkpoints
+├── tasks/
+│   ├── detection/                # Task, COCO + Hub datasets, family adapters
+│   ├── classification/           # Task, ImageFolder + Hub datasets
+│   └── segmentation/             # Task, COCO / panoptic / mask / Hub datasets, family adapters
+├── evaluation/engine.py          # Metrics, error analysis, latency benchmarks
+├── serving/                      # Artifacts, PyFunc wrappers, UC registration, deployment
+├── monitoring/                   # Endpoint health from system tables
+└── utils/
+    ├── hub.py                    # Hub token from a secret, error hints, snapshot, push
+    ├── hub_datasets.py           # Hub image datasets
+    ├── hf.py                     # transformers v5 pins, processor sizing, family matching
+    ├── coco.py                   # COCODataSource, shared by detection and segmentation
+    ├── labels.py                 # Class names into id2label
+    ├── environment.py            # Process topology, /Volumes → local staging
+    ├── manifest.py               # Run manifest: training → evaluate / deploy
+    └── pipeline_env.py           # Reads jobs/air/pipeline.env
+
+jobs/                             # train, evaluate, deploy, monitor, download_model
+└── air/                          # AI Runtime command scripts + pipeline.env
+air/                              # `databricks air run` workloads
+configs/                          # Example configs
+notebooks/                        # 01 data exploration → 05 monitoring
+lakehouse_app/                    # Streamlit app (Databricks App)
+databricks.yml                    # Bundle: pipeline + monitoring jobs, dev/staging/prod
+```
 
 ## Testing
 
 ```bash
 pip install -e ".[dev]"
-pytest
+HF_HUB_OFFLINE=1 pytest
 ```
 
-The suite is offline and CPU-only by design — models are built from configs in
-code rather than downloaded — so it runs anywhere and cannot be broken by a
-HuggingFace Hub outage.
-
-## Lakehouse App
-
-The `lakehouse_app/` directory contains a Streamlit UI covering the full lifecycle: config setup, data EDA, training, evaluation, model registration, deployment, inference testing, run history, and endpoint monitoring. Deploy as a Databricks App — see [`lakehouse_app/README.md`](lakehouse_app/README.md).
-
-## Built With
-
-[HuggingFace Transformers](https://huggingface.co/docs/transformers) | [MLflow](https://mlflow.org) | [Databricks](https://databricks.com) | [PyTorch](https://pytorch.org) | [torchmetrics](https://torchmetrics.readthedocs.io)
-
-## License
-
-MIT License — see [LICENSE](LICENSE).
+The suite is offline and CPU-only by design. Models and processors are built from configs in code, Hub datasets are built in memory, and the Databricks SDK and Hub clients are stubbed. It covers end-to-end training → evaluation → registration → serving against a local MLflow store, the manifest and deploy guards, the bundle definition, the Hub integration and the architecture coverage described above.
