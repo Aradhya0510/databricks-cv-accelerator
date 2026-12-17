@@ -381,7 +381,7 @@ Import the module in `src/engine/engine.py` and `src/evaluation/engine.py`. For 
 
 ## Running on AI Runtime
 
-Jobs start from the **Databricks AI environment v6** (`databricks_ai_v6`: Python 3.12, torch, transformers 5, MLflow 3). `requirements_runtime.txt` adds pycocotools, timm, albumentations and datasets, and a test keeps that list identical in the bundle and in `air/`.
+Jobs start from the **Databricks AI environment v6** (`databricks_ai_v6`: Python 3.12, torch, transformers 5, MLflow 3). `requirements_runtime.txt` adds pycocotools, timm and albumentations, and a test keeps that list identical in the bundle and in `air/`. Hugging Face libraries (`transformers`, `datasets`, `huggingface_hub`) come from the environment and are deliberately not listed.
 
 | Where | How | Multi-GPU |
 |---|---|---|

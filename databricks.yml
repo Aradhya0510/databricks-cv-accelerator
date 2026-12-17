@@ -127,8 +127,6 @@ resources:
               - pycocotools>=2.0.6
               - timm
               - albumentations>=1.4
-              - datasets>=5.2
-              - huggingface-hub<2.0
         - environment_key: serving
           spec:
             environment_version: "4"

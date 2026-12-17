@@ -18,8 +18,8 @@ This guide walks through setting up the Databricks CV Accelerator, from data pre
 ### Python Dependencies
 
 The Databricks AI environment v6 ships torch, torchvision, transformers 5,
-MLflow and the rest of the stack. The packages it lacks (pycocotools, timm,
-albumentations, datasets) are listed in
+datasets, huggingface_hub, MLflow and the rest of the stack. The packages it
+lacks (pycocotools, timm, albumentations) are listed in
 `requirements_runtime.txt`; `air/*.yaml` and `databricks.yml` install them, and
 the notebooks `%pip install` them.
 
