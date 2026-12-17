@@ -6,7 +6,7 @@ slower and changes the effective batch size.  Something therefore has to fan
 out the processes, and on AI Runtime that is one of two launchers:
 
 * **Scripts** (``databricks air run``, ``ai_runtime_task``, SSH): AI Runtime
-  runs the command once per node and populates ``NUM_NODES``, ``WORLD_SIZE``,
+  runs the command once per node and populates ``NUM_NODES``, ``NODE_RANK``, ``WORLD_SIZE``,
   ``LOCAL_WORLD_SIZE``, ``MASTER_ADDR`` and ``MASTER_PORT``.  The script
   relaunches itself under ``torchrun``, built here from those variables.
 * **Notebooks**: ``serverless_gpu``'s ``@distributed``, driven from
@@ -33,9 +33,14 @@ def build_torchrun_argv(
 ) -> List[str]:
     """Return the argv that runs *script* under ``torchrun`` on this node.
 
-    Single node uses ``--standalone``.  Multi-node uses c10d rendezvous at
-    ``MASTER_ADDR:MASTER_PORT``, which assigns node ranks itself — AI Runtime
-    does not document a node-rank variable, and c10d does not need one.
+    Single node uses ``--standalone``.  Multi-node uses a static rendezvous at
+    AI Runtime's ``MASTER_ADDR:MASTER_PORT`` with the ``NODE_RANK`` it sets on
+    every node, so the workers' store is that same address and port.
+
+    c10d rendezvous is only the fallback when ``NODE_RANK`` is missing.  On AI
+    Runtime it hangs: c10d hands the workers the rank-0 node's *hostname* as
+    their store address, every node's hostname is ``main.host.local``, so the
+    workers on the other nodes connect to themselves and wait forever.
     """
     env = os.environ if env is None else env
     nodes = int(env.get("NUM_NODES", "1"))
@@ -49,12 +54,20 @@ def build_torchrun_argv(
                 f"NUM_NODES={nodes} but {missing} is not set; AI Runtime sets "
                 f"MASTER_ADDR and MASTER_PORT on multi-node tasks."
             ) from None
-        argv += [
-            f"--nnodes={nodes}",
-            "--rdzv_backend=c10d",
-            f"--rdzv_endpoint={endpoint}",
-            f"--rdzv_id={_RDZV_ID}",
-        ]
+        argv.append(f"--nnodes={nodes}")
+        node_rank = env.get("NODE_RANK")
+        if node_rank is not None:
+            argv += [
+                f"--node_rank={node_rank}",
+                f"--master_addr={env['MASTER_ADDR']}",
+                f"--master_port={env['MASTER_PORT']}",
+            ]
+        else:
+            argv += [
+                "--rdzv_backend=c10d",
+                f"--rdzv_endpoint={endpoint}",
+                f"--rdzv_id={_RDZV_ID}",
+            ]
     else:
         argv.append("--standalone")
 

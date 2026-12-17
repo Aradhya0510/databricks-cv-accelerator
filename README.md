@@ -403,6 +403,19 @@ Jobs start from the **Databricks AI environment v6** (`databricks_ai_v6`: Python
 | `GPU_8xH100` | 8 × H100, one DDP process per GPU |
 | `GPU_8xB300` | 8 × B300, one DDP process per GPU (Public Preview) |
 
+**Scaling up.** Request more GPUs when you launch; the training config doesn't change. The count is the total across nodes, so asking for more than one node's GPUs runs multi-node, with one process per GPU:
+
+```bash
+# databricks air run: 2 nodes × 1 A10
+databricks air run -f air/train.yaml \
+    --override compute.accelerator_type=GPU_1xA10 --override compute.num_accelerators=2
+
+# Bundle
+databricks bundle deploy --target dev --var accelerator_type=GPU_1xA10 --var accelerator_count=2
+```
+
+Add `--dry-run` to check that the accelerator type supports multi-node in your workspace. `batch_size` is per GPU, so the global batch grows with the GPU count; adjust `learning_rate` or `batch_size` to keep results comparable. Across A10 nodes the gain depends on the model; heavier steps scale better. `databricks air logs <run-id> --node N` shows one node's logs.
+
 **MLflow.** AI Runtime creates the run for CLI, bundle and `@distributed` runs and hands it over as `MLFLOW_RUN_ID`. Training logs into that run, so its experiment (`experiment_name` in `air/*.yaml`, `experiment` in the bundle) is where results land.
 
 **Long runs and retries.** Set `training.volume_checkpoint_dir` and `training.resume_from_checkpoint: latest`. Checkpoints are copied atomically into the Volume, and a retried task resumes from the newest complete one.
