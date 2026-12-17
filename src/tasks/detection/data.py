@@ -1,5 +1,6 @@
 """COCO-format detection dataset backed by the shared COCODataSource."""
 
+import warnings
 from typing import Any, Dict, Optional, Tuple
 
 import torch
@@ -144,6 +145,7 @@ class HubDetectionDataset(torch.utils.data.Dataset):
 
         category = _subfeature(hf_dataset.features[objects_column], category_key)
         self.class_names = class_names_from_feature(category) if category is not None else None
+        self._warned_out_of_bounds = False
 
     def __len__(self) -> int:
         return len(self.ds)
@@ -155,6 +157,32 @@ class HubDetectionDataset(torch.utils.data.Dataset):
         if self.bbox_format == "coco":
             t = torch.cat([t[:, :2], t[:, :2] + t[:, 2:]], dim=1)
         return t
+
+    def _clip_to_image(self, boxes, labels, size, image_id):
+        """Clip boxes to the image and drop any left with no area.
+
+        Public datasets carry the odd box that runs past the image edge
+        (cppe-5 has 45 of them in 16 of its 1,000 training images).  Passed
+        on unchanged, the first one makes albumentations raise and stops the
+        whole run, so they are repaired here and counted once in a warning.
+        """
+        if len(boxes) == 0:
+            return boxes, labels
+        width, height = size
+        clipped = boxes.clone()
+        clipped[:, 0::2] = clipped[:, 0::2].clamp(0, width)
+        clipped[:, 1::2] = clipped[:, 1::2].clamp(0, height)
+        keep = (clipped[:, 2] > clipped[:, 0]) & (clipped[:, 3] > clipped[:, 1])
+        changed = int((clipped != boxes).any(dim=1).sum())
+        if changed and not self._warned_out_of_bounds:
+            self._warned_out_of_bounds = True
+            warnings.warn(
+                f"Image {image_id}: {changed} box(es) extend past the {width}x{height} image; "
+                f"clipped them to its edges and dropped {int((~keep).sum())} left with no area. "
+                "Further out-of-bounds boxes are fixed the same way; this warns once per data-loader worker.",
+                stacklevel=2,
+            )
+        return clipped[keep], labels[keep]
 
     def __getitem__(self, idx: int) -> Tuple[Any, Dict[str, torch.Tensor]]:
         from ...utils.hub_datasets import to_rgb
@@ -168,11 +196,13 @@ class HubDetectionDataset(torch.utils.data.Dataset):
         else:
             boxes, labels = objects[self.bbox_key], objects[self.category_key]
 
-        target = {
-            "boxes": self._boxes_xyxy(boxes),
-            "labels": torch.as_tensor(labels, dtype=torch.int64).reshape(-1),
-            "image_id": torch.tensor([int(row.get("image_id", idx))]),
-        }
+        image_id = int(row.get("image_id", idx))
+        boxes, labels = self._clip_to_image(
+            self._boxes_xyxy(boxes),
+            torch.as_tensor(labels, dtype=torch.int64).reshape(-1),
+            image.size, image_id,
+        )
+        target = {"boxes": boxes, "labels": labels, "image_id": torch.tensor([image_id])}
 
         if self.augmentations is not None:
             image, target = augment_detection(self.augmentations, image, target)

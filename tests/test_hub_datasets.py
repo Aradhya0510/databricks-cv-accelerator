@@ -124,6 +124,36 @@ def test_pascal_voc_boxes_pass_through():
     assert ds[0][1]["boxes"].tolist() == [[10, 20, 30, 40]]
 
 
+def test_out_of_bounds_boxes_are_clipped_or_dropped():
+    # A 100x80 image: one box runs past the right edge, one lies wholly outside.
+    ds = HubDetectionDataset(Dataset.from_dict({
+        "image_id": [5],
+        "image": [_img(size=(100, 80))],
+        "objects": [{"bbox": [[90, 10, 30, 20], [150, 10, 20, 20], [10, 20, 30, 40]], "category": [0, 1, 2]}],
+    }, features=_detection_ds().features))
+    with pytest.warns(UserWarning, match="extend past the 100x80 image"):
+        _, target = ds[0]
+    assert target["boxes"].tolist() == [[90, 10, 100, 30], [10, 20, 40, 60]]
+    assert target["labels"].tolist() == [0, 2]
+
+
+def test_boxes_outside_the_image_no_longer_break_augmentation():
+    # Before the clip, albumentations raised "Expected x_min ... to be in the range [0.0, 1.0]".
+    pytest.importorskip("albumentations")
+    from src.tasks.augmentation import build_augmentations
+
+    ds = HubDetectionDataset(Dataset.from_dict({
+        "image": [_img(size=(100, 80))],
+        "objects": [{"bbox": [[90, 10, 30, 20], [150, 10, 20, 20]], "category": [0, 1]}],
+    }, features=Features({"image": Image(), "objects": {
+        "bbox": Sequence(Sequence(Value("float32"), length=4)), "category": Sequence(Value("int64")),
+    }})), augmentations=build_augmentations(True, {"horizontal_flip": True}, task_type="detection"))
+    with pytest.warns(UserWarning, match="extend past"):
+        _, target = ds[0]
+    assert target["boxes"].shape == (1, 4)
+    assert target["labels"].tolist() == [0]
+
+
 def test_images_without_objects_give_empty_targets():
     ds = HubDetectionDataset(Dataset.from_dict(
         {"image": [_img()], "objects": [{"bbox": [], "category": []}]},
