@@ -161,7 +161,7 @@ def test_times_out_when_never_ready(monkeypatch):
 
 def test_serving_params_match_what_the_pyfuncs_read():
     """Model Serving drops request params the signature does not declare."""
-    from src.serving.pyfunc import ClassificationPyFuncModel, DetectionPyFuncModel
+    from src.serving.pyfunc import ClassificationPyFuncModel, DetectionPyFuncModel, SegmentationPyFuncModel
     from src.serving.registration import serving_params
 
     assert serving_params("detection") == {
@@ -169,7 +169,12 @@ def test_serving_params_match_what_the_pyfuncs_read():
         "max_detections": DetectionPyFuncModel.DEFAULT_MAX_DETECTIONS,
     }
     assert serving_params("classification") == {"top_k": ClassificationPyFuncModel.DEFAULT_TOP_K}
-    assert serving_params("segmentation") is None
+    assert serving_params("segmentation") == {
+        "max_size": SegmentationPyFuncModel.DEFAULT_MAX_SIZE,
+        "output_format": SegmentationPyFuncModel.DEFAULT_OUTPUT_FORMAT,
+        "confidence_threshold": SegmentationPyFuncModel.DEFAULT_CONFIDENCE_THRESHOLD,
+        "uncertain_label": SegmentationPyFuncModel.DEFAULT_UNCERTAIN_LABEL,
+    }
 
 
 def test_detection_signature_carries_the_threshold():
