@@ -278,9 +278,17 @@ cells. On an 8xH100 attachment `engine.train()` uses all eight GPUs.
 Set the config in `jobs/air/pipeline.env` (every stage reads it there), then:
 
 ```bash
-databricks bundle deploy --target dev
-databricks bundle run cv_training_pipeline --target dev
+databricks bundle deploy --target dev \
+    --var catalog=my_catalog --var schema=my_schema \
+    --var model_name=my_model --var endpoint_name=my-model-dev
+databricks bundle run cv_training_pipeline --target dev \
+    --var catalog=my_catalog --var schema=my_schema \
+    --var model_name=my_model --var endpoint_name=my-model-dev
 ```
+
+The UC model and endpoint names come from these bundle variables, not from the
+config's `serving` section. Without them the bundle uses its defaults
+(`main.cv_dev.detr_detection`, `detr-detection-endpoint-dev`).
 
 This runs train → evaluate on AI Runtime and register → deploy on serverless CPU.
 
@@ -369,14 +377,18 @@ response = w.serving_endpoints.query(
 )
 ```
 
+The endpoint returns one entry per image in `predictions`, each holding its
+result under a nested `predictions` key, so read
+`response.predictions[0]["predictions"]`.
+
 **Detection response:**
 ```json
-{"predictions": {"boxes": [[x1,y1,x2,y2], ...], "scores": [0.95, ...], "labels": [1, ...], "num_detections": 5, "status": "success"}}
+{"predictions": [{"predictions": {"boxes": [[x1,y1,x2,y2], ...], "scores": [0.95, ...], "labels": [1, ...], "num_detections": 5, "status": "success"}}]}
 ```
 
 **Classification response:**
 ```json
-{"predictions": {"label": 2, "label_name": "cat", "confidence": 0.97, "top_k": [...], "status": "success"}}
+{"predictions": [{"predictions": {"label": 2, "label_name": "cat", "confidence": 0.97, "top_k": [...], "status": "success"}}]}
 ```
 
 ---
@@ -478,6 +490,8 @@ stopped. A path resumes from that checkpoint instead. Use a new
 
 | Issue | Fix |
 |---|---|
+| A GPU stage fails with only "An error occurred during execution of task AI Runtime Task" | The real error is in the AI Runtime logs: `databricks air list --all-status`, then `databricks air logs <run-id>` |
+| `register_and_deploy` fails on a catalog or schema that doesn't exist | The bundle's `catalog` / `schema` / `model_name` variables decide the UC model name; pass them with `--var` to `bundle deploy` and `bundle run` |
 | `CUDA out of memory` | Reduce `batch_size` in config, or use a larger GPU |
 | `KeyError: 'classification'` | Ensure `src/tasks/classification` is imported — check `src/engine/engine.py` |
 | `NCCL timeout` on multi-GPU | This is normal on first run while NCCL initializes. Increase timeout or retry. |

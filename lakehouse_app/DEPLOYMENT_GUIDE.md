@@ -62,11 +62,12 @@ SHOW VOLUMES IN main.cv_models;
 **Using Databricks CLI:**
 
 ```bash
-databricks apps create \
-  --name cv-training-pipeline \
-  --path /Workspace/Users/<username>/lakehouse_app \
+databricks apps create cv-training-pipeline \
   --description "Computer Vision Training Pipeline"
 ```
+
+The app name is positional. The source path is not set here; it is given when
+you deploy (Step 5).
 
 ### Step 4: Configure App
 
@@ -82,11 +83,19 @@ env:
     value: "false"
 ```
 
-### Step 5: Start the App
+### Step 5: Deploy and Start the App
 
-1. Click **Start** in the Apps UI
-2. Wait for app to provision (2-3 minutes)
-3. Click the app URL to open
+Creating the app starts its compute, but nothing is served until you deploy
+the source code:
+
+```bash
+databricks apps deploy cv-training-pipeline \
+  --source-code-path /Workspace/Users/<username>/databricks-cv-accelerator/lakehouse_app
+```
+
+(In the UI: open the app and click **Deploy**, choosing the `lakehouse_app`
+folder.) When the deployment succeeds, the app status turns **Running**; open
+its URL from the Apps page or with `databricks apps get cv-training-pipeline`.
 
 ## ⚙️ Configuration
 
@@ -142,10 +151,15 @@ GRANT ALL PRIVILEGES ON VOLUME main.cv_models.cv_data TO `user@company.com`;
 
 ### Authentication
 
-The app uses Databricks authentication automatically:
-- User credentials are inherited from workspace session
-- No additional authentication required
-- Token-based API calls handled by Databricks SDK
+Users sign in to the app with their workspace account, but the app calls
+Databricks as its own **service principal**, created with the app. It does not
+act on behalf of the signed-in user, so the grants above are not enough for
+the app itself: give the app's service principal access to the catalog, schema,
+Volume, models, serving endpoints and jobs it manages. Find it with:
+
+```bash
+databricks apps get cv-training-pipeline -o json | jq -r .service_principal_client_id
+```
 
 ## 📊 Resource Management
 
