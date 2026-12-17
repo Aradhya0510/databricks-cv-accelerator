@@ -83,6 +83,39 @@ def test_augmentation_reaches_the_detection_dataset(coco_annotation_file, image_
     assert sorted(flip_target["labels"].tolist()) == sorted(plain_target["labels"].tolist())
 
 
+def test_coco_boxes_past_the_image_edge_are_clipped_before_augmentation(tmp_path):
+    """Labelling-tool exports carry boxes past the edge; albumentations raised on them."""
+    import json
+
+    from PIL import Image
+
+    pytest.importorskip("albumentations")
+    from src.tasks.augmentation import build_augmentations
+
+    Image.new("RGB", (100, 80)).save(tmp_path / "a.jpg")
+    annotations = tmp_path / "instances.json"
+    annotations.write_text(json.dumps({
+        "images": [{"id": 1, "file_name": "a.jpg", "width": 100, "height": 80}],
+        "annotations": [
+            {"id": 1, "image_id": 1, "category_id": 1, "bbox": [90, 10, 30, 20], "area": 600, "iscrowd": 0},
+            {"id": 2, "image_id": 1, "category_id": 2, "bbox": [150, 10, 20, 20], "area": 400, "iscrowd": 0},
+        ],
+        "categories": [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}],
+    }))
+
+    ds = COCODetectionDataset(
+        str(tmp_path), str(annotations),
+        augmentations=build_augmentations(True, {"horizontal_flip": 1.0}, task_type="detection"),
+    )
+    with pytest.warns(UserWarning, match="extend past the 100x80 image"):
+        _, target = ds[0]
+    # [90, 10, 100, 30] after the clip, mirrored in the 100-wide image; the box
+    # wholly outside the image is dropped.
+    assert target["boxes"].shape == (1, 4)
+    assert target["boxes"][0].tolist() == pytest.approx([0.0, 10.0, 10.0, 30.0])
+    assert target["labels"].tolist() == [0]
+
+
 # ---------------------------------------------------------------------------
 # Classification dataset
 # ---------------------------------------------------------------------------
