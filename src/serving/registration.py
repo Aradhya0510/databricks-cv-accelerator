@@ -85,6 +85,25 @@ def _assert_processor_present(model_dir: str) -> None:
     )
 
 
+def serving_params(task_type: str) -> Optional[Dict[str, Any]]:
+    """The request ``params`` a task's PyFunc reads, with their defaults.
+
+    Model Serving only passes on ``params`` the logged signature declares and
+    drops any others, so without this a request's ``confidence_threshold`` or
+    ``top_k`` never reached the model.
+    """
+    from .pyfunc import ClassificationPyFuncModel, DetectionPyFuncModel
+
+    if task_type == "detection":
+        return {
+            "confidence_threshold": float(DetectionPyFuncModel.DEFAULT_CONFIDENCE_THRESHOLD),
+            "max_detections": int(DetectionPyFuncModel.DEFAULT_MAX_DETECTIONS),
+        }
+    if task_type == "classification":
+        return {"top_k": int(ClassificationPyFuncModel.DEFAULT_TOP_K)}
+    return None
+
+
 def register_model(
     run_id: str,
     registered_model_name: str,
@@ -176,7 +195,7 @@ def register_model(
             }
         ]
 
-    signature = infer_signature(input_example, output_example)
+    signature = infer_signature(input_example, output_example, params=serving_params(task_type))
 
     # 4. Log the PyFunc model
     if task_type == "classification":
