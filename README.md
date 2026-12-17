@@ -151,6 +151,13 @@ sequenceDiagram
 
 The `dev`, `staging` and `prod` targets each have their own experiment, UC model and endpoint, so a dev run cannot move prod's `champion` alias. Deploy refuses a manifest unless the training run that wrote it is `<target>-train`. It also waits for the endpoint to report the new version as ready: a failed or cancelled config update fails the job instead of passing on the old version. Run `jobs/deploy.py` by hand with `--test_image` to also send the endpoint a smoke-test request; the bundle does not pass one.
 
+**Request parameters.** The served model accepts optional `params`: `confidence_threshold` (default 0.5) and `max_detections` (default 100) for detection, `top_k` (default 5) for classification. Lower `confidence_threshold` when a model's scores sit below the default and the endpoint returns no boxes. The CLI's `databricks serving-endpoints query` drops `params`, so send them through the REST API, the SDK, or `databricks api post`:
+
+```bash
+databricks api post /serving-endpoints/<endpoint>/invocations \
+    --json '{"dataframe_records": [{"image": "<base64 image>"}], "params": {"confidence_threshold": 0.1}}'
+```
+
 ### Inside the training stage
 
 ```mermaid

@@ -157,3 +157,31 @@ def test_times_out_when_never_ready(monkeypatch):
     monkeypatch.setattr(deployment.time, "time", lambda: next(clock))
     with pytest.raises(TimeoutError):
         deployment.wait_for_ready("ep", timeout=500, poll_interval=0)
+
+
+def test_serving_params_match_what_the_pyfuncs_read():
+    """Model Serving drops request params the signature does not declare."""
+    from src.serving.pyfunc import ClassificationPyFuncModel, DetectionPyFuncModel
+    from src.serving.registration import serving_params
+
+    assert serving_params("detection") == {
+        "confidence_threshold": DetectionPyFuncModel.DEFAULT_CONFIDENCE_THRESHOLD,
+        "max_detections": DetectionPyFuncModel.DEFAULT_MAX_DETECTIONS,
+    }
+    assert serving_params("classification") == {"top_k": ClassificationPyFuncModel.DEFAULT_TOP_K}
+    assert serving_params("segmentation") is None
+
+
+def test_detection_signature_carries_the_threshold():
+    import pandas as pd
+    from mlflow.models import infer_signature
+
+    from src.serving.registration import serving_params
+
+    signature = infer_signature(
+        pd.DataFrame([{"image": "x"}]), [{"predictions": {"num_detections": 0}}],
+        params=serving_params("detection"),
+    )
+    names = {p.name for p in signature.params.params}
+    assert names == {"confidence_threshold", "max_detections"}
+

@@ -138,6 +138,12 @@ def test_train_evaluate_register_serve(workspace, monkeypatch):
     assert prediction["status"] == "success"
     assert prediction["label_name"] in {"cat", "dog"}
 
+    # The signature declares the PyFunc's params, so a request can set them;
+    # without that, Model Serving dropped them and the defaults always applied.
+    assert served.metadata.get_params_schema() is not None
+    top1 = served.predict([{"image": b64}], params={"top_k": 1})[0]["predictions"]
+    assert len(top1["top_k"]) == 1
+
 
 def test_resume_continues_from_the_volume_checkpoint(workspace):
     _train(workspace["config_path"])
