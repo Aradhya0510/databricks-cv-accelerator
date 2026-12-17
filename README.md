@@ -75,9 +75,15 @@ python jobs/deploy.py --config_path configs/my_config.yaml \
 Or run the whole pipeline as a job. Choose the config in `jobs/air/pipeline.env`, then:
 
 ```bash
-databricks bundle deploy --target dev
-databricks bundle run cv_training_pipeline --target dev
+databricks bundle deploy --target dev \
+    --var catalog=my_catalog --var schema=my_schema \
+    --var model_name=beans_vit --var endpoint_name=beans-vit-dev
+databricks bundle run cv_training_pipeline --target dev \
+    --var catalog=my_catalog --var schema=my_schema \
+    --var model_name=beans_vit --var endpoint_name=beans-vit-dev
 ```
+
+The bundle registers and deploys under these variables, not the config's `serving` section. Without them it uses its defaults, `main.cv_dev.detr_detection` and `detr-detection-endpoint-dev`, whichever config you run. If a GPU stage fails, the Jobs UI shows only "An error occurred during execution of task AI Runtime Task"; the real error is in `databricks air logs <run-id>` (find the run with `databricks air list --all-status`).
 
 To work interactively, open `notebooks/01`–`05` on AI Runtime with the **AI v6** environment. Or use the Streamlit app in [`lakehouse_app/`](lakehouse_app/README.md), which covers the same lifecycle from a browser.
 
@@ -240,7 +246,7 @@ Set `data.hub_dataset` instead of `train_data_path`/`val_data_path`. Both splits
 
 ```yaml
 data:
-  hub_dataset: cppe-5                 # any Hub dataset id
+  hub_dataset: rishitdagli/cppe-5     # any Hub dataset id
   hub_dataset_config: null            # the dataset's config name, if it has several
   hub_revision: null                  # pin a commit or tag
   hub_train_split: train              # any split expression, e.g. train[:90%]
@@ -375,7 +381,7 @@ Import the module in `src/engine/engine.py` and `src/evaluation/engine.py`. For 
 
 ## Running on AI Runtime
 
-Jobs start from the **Databricks AI environment v6** (`databricks_ai_v6`: Python 3.12, torch, transformers 5, MLflow 3). `requirements_runtime.txt` adds pycocotools, timm, albumentations and datasets, and a test keeps that list identical in the bundle and in `air/`.
+Jobs start from the **Databricks AI environment v6** (`databricks_ai_v6`: Python 3.12, torch, transformers 5, MLflow 3). `requirements_runtime.txt` adds pycocotools, timm and albumentations, and a test keeps that list identical in the bundle and in `air/`. Hugging Face libraries (`transformers`, `datasets`, `huggingface_hub`) come from the environment and are deliberately not listed.
 
 | Where | How | Multi-GPU |
 |---|---|---|

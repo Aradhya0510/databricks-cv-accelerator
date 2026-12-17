@@ -1,5 +1,10 @@
-# Only packages NOT pre-installed in Databricks App runtime.
-# Pre-installed: streamlit, databricks-sdk, pandas, numpy, pyarrow, Pillow
+# Databricks Apps installs only the packages listed here into the app's
+# environment, so everything the app imports must be listed.
+streamlit>=1.40.0
+pandas>=2.0.0
+numpy>=1.24
+Pillow>=10.0
+databricks-sdk>=0.40.0
 plotly>=5.18.0
 altair>=5.2.0
 mlflow-skinny>=3.1.0

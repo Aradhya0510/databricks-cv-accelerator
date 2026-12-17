@@ -2,9 +2,11 @@
 # Databricks AI environment (databricks_ai_v6) on AI Runtime.
 #
 # That environment already provides torch 2.11, torchvision 0.26,
-# transformers 5.x, huggingface_hub 1.x, torchmetrics, accelerate, MLflow
-# (mlflow-skinny 3.x), pydantic, PyYAML, pandas, numpy and Pillow — do not pin
-# them here; overriding the environment's CUDA-matched builds breaks them.
+# transformers 5.x, huggingface_hub 1.x, datasets, torchmetrics, accelerate,
+# MLflow (mlflow-skinny 3.x), pydantic, PyYAML, pandas, numpy and Pillow — do
+# not list them here. The runtime team keeps them compatible with each other;
+# upgrading one (datasets 5.x pulls huggingface_hub 2.x, which the
+# environment's transformers refuses to import) breaks the rest.
 #
 # Keep this list identical to the `dependencies` of the GPU environment in
 # databricks.yml and in air/*.yaml (tests/test_air_runtime.py enforces it).
@@ -13,5 +15,3 @@
 pycocotools>=2.0.6
 timm
 albumentations>=1.4
-# Hugging Face Hub image datasets (data.hub_dataset).
-datasets>=5.2
