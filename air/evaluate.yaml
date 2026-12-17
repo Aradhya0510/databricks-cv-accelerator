@@ -16,6 +16,7 @@ environment:
     - timm
     - albumentations>=1.4
     - datasets>=5.2
+    - huggingface-hub<2.0
 
 compute:
   accelerator_type: GPU_1xA10
