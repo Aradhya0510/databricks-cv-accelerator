@@ -47,14 +47,11 @@ def test_multi_node_uses_a_static_rendezvous_on_the_ai_runtime_master():
     assert "--standalone" not in argv
 
 
-def test_multi_node_without_a_node_rank_falls_back_to_c10d():
-    env = {"NUM_NODES": "2", "MASTER_ADDR": "10.0.0.5", "MASTER_PORT": "29400"}
-    argv = build_torchrun_argv("jobs/train.py", [], 8, env=env)
-
-    assert "--nnodes=2" in argv
-    assert "--rdzv_backend=c10d" in argv
-    assert "--rdzv_endpoint=10.0.0.5:29400" in argv
-    assert not any(a.startswith("--node_rank") for a in argv)
+def test_multi_node_without_a_node_rank_fails_clearly():
+    # The old c10d fallback hung silently on AI Runtime; failing names the fix.
+    env = {"NUM_NODES": "2", "MASTER_ADDR": "10.0.0.5", "MASTER_PORT": "7501"}
+    with pytest.raises(RuntimeError, match="NODE_RANK is not set"):
+        build_torchrun_argv("jobs/train.py", [], 8, env=env)
 
 
 def test_multi_node_without_a_master_fails_clearly():
