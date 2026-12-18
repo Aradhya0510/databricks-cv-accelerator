@@ -72,6 +72,11 @@ resources:
       tasks:
         - task_key: train
           environment_key: gpu
+          # A multi-node run can't replace a failed node, so a lost node fails
+          # the task; retrying restarts it, and with resume_from_checkpoint:
+          # latest the retry resumes from volume_checkpoint_dir.  Matches
+          # max_retries in air/train.yaml.
+          max_retries: 2
           ai_runtime_task:
             experiment: ${var.experiment_name}
             mlflow_run: ${bundle.target}-train

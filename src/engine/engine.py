@@ -42,6 +42,18 @@ from .trainer import CVTrainer
 _PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 
 
+def checkpoint_schedule(training) -> Dict[str, Any]:
+    """The Trainer's save / eval schedule: every epoch, or every N steps.
+
+    Saving and evaluating share one schedule because ``load_best_model_at_end``
+    requires it.
+    """
+    n = getattr(training, "checkpoint_every_n_steps", None)
+    if n:
+        return {"save_strategy": "steps", "save_steps": n, "eval_strategy": "steps", "eval_steps": n}
+    return {"save_strategy": "epoch", "eval_strategy": "epoch"}
+
+
 class TrainingEngine:
     """High-level orchestrator: config in → metrics out."""
 
@@ -165,8 +177,7 @@ class TrainingEngine:
             per_device_train_batch_size=config.data.batch_size,
             per_device_eval_batch_size=config.data.batch_size,
             dataloader_num_workers=config.data.num_workers,
-            eval_strategy="epoch",
-            save_strategy="epoch",
+            **checkpoint_schedule(config.training),
             logging_steps=config.training.log_every_n_steps,
             load_best_model_at_end=True,
             metric_for_best_model="eval_{}".format(

@@ -209,6 +209,15 @@ class TrainingConfig(BaseModel):
     # someone else's.
     resume_from_checkpoint: Optional[str] = None
 
+    # Save (and, with it, evaluate) every N optimizer steps instead of once per
+    # epoch, so a failed run loses at most N steps.  Multi-node runs use a
+    # static rendezvous: if a node drops, the whole task fails and AI Runtime's
+    # retry restarts it, so pair this with ``volume_checkpoint_dir`` and
+    # ``resume_from_checkpoint: latest``.  Evaluation runs on the same schedule
+    # because the best checkpoint is kept at the end, and early stopping then
+    # counts evaluations rather than epochs.  ``None`` keeps once per epoch.
+    checkpoint_every_n_steps: Optional[int] = None
+
     model_config = {"extra": "allow"}
 
     @field_validator("monitor_mode")
@@ -239,6 +248,13 @@ class TrainingConfig(BaseModel):
         if isinstance(v, str):
             return v.lower() in ("true", "1", "yes")
         return bool(v)
+
+    @field_validator("checkpoint_every_n_steps")
+    @classmethod
+    def _validate_checkpoint_interval(cls, v: Optional[int]) -> Optional[int]:
+        if v is not None and v < 1:
+            raise ValueError(f"checkpoint_every_n_steps must be a positive integer, got {v}")
+        return v
 
     @model_validator(mode="after")
     def _check_resume_source(self) -> "TrainingConfig":

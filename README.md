@@ -430,7 +430,7 @@ Add `--dry-run` to check that the accelerator type supports multi-node in your w
 
 **MLflow.** AI Runtime creates the run for CLI, bundle and `@distributed` runs and hands it over as `MLFLOW_RUN_ID`. Training logs into that run, so its experiment (`experiment_name` in `air/*.yaml`, `experiment` in the bundle) is where results land.
 
-**Long runs and retries.** Set `training.volume_checkpoint_dir` and `training.resume_from_checkpoint: latest`. Checkpoints are copied atomically into the Volume, and a retried task resumes from the newest complete one.
+**Long runs and retries.** Set `training.volume_checkpoint_dir` and `training.resume_from_checkpoint: latest`. Checkpoints are copied atomically into the Volume, and a retried task resumes from the newest complete one. Set `training.checkpoint_every_n_steps` to save every N steps instead of every epoch (evaluation follows the same schedule). A multi-node run can't replace a failed node, so a lost node fails the task; the bundle's train task and `air/train.yaml` retry it, and the retry resumes from the Volume. Each attempt logs to its own MLflow run, so a retried job leaves a FAILED run in the experiment next to the one that finished.
 
 ## Project structure
 
