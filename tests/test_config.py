@@ -138,3 +138,53 @@ def test_resume_latest_needs_a_volume_checkpoint_dir(tmp_path):
         "volume_checkpoint_dir": "/Volumes/c/s/v/ckpt",
     }))
     assert cfg.training.resume_from_checkpoint == "latest"
+
+
+# ---------------------------------------------------------------------------
+# checkpoint_every_n_steps
+# ---------------------------------------------------------------------------
+
+def test_checkpoint_interval_defaults_to_once_per_epoch():
+    from src.config.schema import TrainingConfig
+    from src.engine.engine import checkpoint_schedule
+
+    assert TrainingConfig().checkpoint_every_n_steps is None
+    assert checkpoint_schedule(TrainingConfig()) == {"save_strategy": "epoch", "eval_strategy": "epoch"}
+
+
+def test_checkpoint_interval_saves_and_evaluates_every_n_steps():
+    from src.config.schema import TrainingConfig
+    from src.engine.engine import checkpoint_schedule
+
+    sched = checkpoint_schedule(TrainingConfig(checkpoint_every_n_steps=200))
+    assert sched == {"save_strategy": "steps", "save_steps": 200, "eval_strategy": "steps", "eval_steps": 200}
+
+
+@pytest.mark.parametrize("bad", [0, -5])
+def test_checkpoint_interval_must_be_positive(bad):
+    from src.config.schema import TrainingConfig
+
+    with pytest.raises(ValueError, match="checkpoint_every_n_steps"):
+        TrainingConfig(checkpoint_every_n_steps=bad)
+
+
+def test_checkpoint_schedule_is_valid_for_the_trainer(tmp_path):
+    # load_best_model_at_end rejects a save schedule that doesn't line up with eval.
+    pytest.importorskip("transformers")
+    from transformers import TrainingArguments
+
+    from src.config.schema import TrainingConfig
+    from src.engine.engine import checkpoint_schedule
+
+    args = TrainingArguments(output_dir=str(tmp_path), load_best_model_at_end=True, report_to=[],
+                             **checkpoint_schedule(TrainingConfig(checkpoint_every_n_steps=50)))
+    assert args.save_steps == 50 and args.eval_steps == 50
+
+
+def test_bundle_train_task_retries():
+    import yaml
+    from pathlib import Path
+
+    bundle = yaml.safe_load((Path(__file__).resolve().parent.parent / "databricks.yml").read_text())
+    train = next(t for t in bundle["resources"]["jobs"]["cv_training_pipeline"]["tasks"] if t["task_key"] == "train")
+    assert train.get("max_retries", 0) >= 1
