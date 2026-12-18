@@ -2,7 +2,7 @@
 
 A Streamlit app, deployed as a [Databricks App](https://docs.databricks.com/en/dev-tools/databricks-apps/index.html), for the CV accelerator's whole lifecycle in a browser: build a config, explore the data, launch training on AI Runtime, compare runs, register to Unity Catalog, deploy to Model Serving, test the endpoint and monitor it.
 
-The app itself runs on CPU and computes nothing heavy. Training runs as an AI Runtime job, built from the same code and configs as the [main framework](../README.md). Everything else is API calls made with the signed-in user's identity.
+The app itself runs on CPU and computes nothing heavy. Training runs as an AI Runtime job, built from the same code and configs as the [main framework](../README.md). Everything else is API calls, which the app makes as its own service principal rather than as the signed-in user.
 
 - [How it fits together](#how-it-fits-together)
 - [Pages](#pages)
@@ -79,7 +79,7 @@ databricks apps deploy cv-accelerator \
     --source-code-path /Workspace/Users/<you>/cv-accelerator-app
 ```
 
-`app.yaml` starts Streamlit headless and keeps XSRF protection on, because the app launches jobs, registers models and creates endpoints on the user's behalf. Grant the users or the app's identity:
+`app.yaml` starts Streamlit headless and keeps XSRF protection on, because the app launches jobs, registers models and creates endpoints. It does all of that as its service principal, so grant the principal (find it with `databricks apps get cv-accelerator -o json | jq -r .service_principal_client_id`):
 
 | Resource | Permission |
 |---|---|

@@ -10,7 +10,40 @@ from PIL import Image
 from ...utils.coco import COCODataSource
 
 
-class COCODetectionDataset(torch.utils.data.Dataset):
+class _ClipsBoxesToImage:
+    """Shared by both detection datasets: repair boxes before augmentation."""
+
+    _warned_out_of_bounds = False
+
+    def _clip_to_image(self, boxes, labels, size, image_id):
+        """Clip boxes to the image and drop any left with no area.
+
+        Public datasets and labelling-tool exports carry the odd box that
+        runs past the image edge (cppe-5 has 45 of them in 16 of its 1,000
+        training images).  Passed on unchanged, the first one makes
+        albumentations raise and stops the whole run, so they are repaired
+        here and counted once in a warning.
+        """
+        if len(boxes) == 0:
+            return boxes, labels
+        width, height = size
+        clipped = boxes.clone()
+        clipped[:, 0::2] = clipped[:, 0::2].clamp(0, width)
+        clipped[:, 1::2] = clipped[:, 1::2].clamp(0, height)
+        keep = (clipped[:, 2] > clipped[:, 0]) & (clipped[:, 3] > clipped[:, 1])
+        changed = int((clipped != boxes).any(dim=1).sum())
+        if changed and not self._warned_out_of_bounds:
+            self._warned_out_of_bounds = True
+            warnings.warn(
+                f"Image {image_id}: {changed} box(es) extend past the {width}x{height} image; "
+                f"clipped them to its edges and dropped {int((~keep).sum())} left with no area. "
+                "Further out-of-bounds boxes are fixed the same way; this warns once per data-loader worker.",
+                stacklevel=2,
+            )
+        return clipped[keep], labels[keep]
+
+
+class COCODetectionDataset(_ClipsBoxesToImage, torch.utils.data.Dataset):
     """A PyTorch Dataset for COCO-formatted object detection datasets.
 
     Delegates all annotation parsing to :class:`COCODataSource`, which
@@ -53,6 +86,9 @@ class COCODetectionDataset(torch.utils.data.Dataset):
         ).convert("RGB")
 
         target = self.source.get_detection_target(image_id)
+        target["boxes"], target["labels"] = self._clip_to_image(
+            target["boxes"], target["labels"], image.size, image_id,
+        )
 
         if self.augmentations is not None:
             image, target = self._augment(image, target)
@@ -102,7 +138,7 @@ def _subfeature(objects, key):
     return None
 
 
-class HubDetectionDataset(torch.utils.data.Dataset):
+class HubDetectionDataset(_ClipsBoxesToImage, torch.utils.data.Dataset):
     """Object detection from a Hugging Face Hub dataset split.
 
     Each row holds an image and an objects column of parallel lists --
@@ -145,7 +181,6 @@ class HubDetectionDataset(torch.utils.data.Dataset):
 
         category = _subfeature(hf_dataset.features[objects_column], category_key)
         self.class_names = class_names_from_feature(category) if category is not None else None
-        self._warned_out_of_bounds = False
 
     def __len__(self) -> int:
         return len(self.ds)
@@ -157,32 +192,6 @@ class HubDetectionDataset(torch.utils.data.Dataset):
         if self.bbox_format == "coco":
             t = torch.cat([t[:, :2], t[:, :2] + t[:, 2:]], dim=1)
         return t
-
-    def _clip_to_image(self, boxes, labels, size, image_id):
-        """Clip boxes to the image and drop any left with no area.
-
-        Public datasets carry the odd box that runs past the image edge
-        (cppe-5 has 45 of them in 16 of its 1,000 training images).  Passed
-        on unchanged, the first one makes albumentations raise and stops the
-        whole run, so they are repaired here and counted once in a warning.
-        """
-        if len(boxes) == 0:
-            return boxes, labels
-        width, height = size
-        clipped = boxes.clone()
-        clipped[:, 0::2] = clipped[:, 0::2].clamp(0, width)
-        clipped[:, 1::2] = clipped[:, 1::2].clamp(0, height)
-        keep = (clipped[:, 2] > clipped[:, 0]) & (clipped[:, 3] > clipped[:, 1])
-        changed = int((clipped != boxes).any(dim=1).sum())
-        if changed and not self._warned_out_of_bounds:
-            self._warned_out_of_bounds = True
-            warnings.warn(
-                f"Image {image_id}: {changed} box(es) extend past the {width}x{height} image; "
-                f"clipped them to its edges and dropped {int((~keep).sum())} left with no area. "
-                "Further out-of-bounds boxes are fixed the same way; this warns once per data-loader worker.",
-                stacklevel=2,
-            )
-        return clipped[keep], labels[keep]
 
     def __getitem__(self, idx: int) -> Tuple[Any, Dict[str, torch.Tensor]]:
         from ...utils.hub_datasets import to_rgb
