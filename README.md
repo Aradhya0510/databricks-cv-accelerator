@@ -157,7 +157,19 @@ sequenceDiagram
 
 The `dev`, `staging` and `prod` targets each have their own experiment, UC model and endpoint, so a dev run cannot move prod's `champion` alias. Deploy refuses a manifest unless the training run that wrote it is `<target>-train`. It also waits for the endpoint to report the new version as ready: a failed or cancelled config update fails the job instead of passing on the old version. Run `jobs/deploy.py` by hand with `--test_image` to also send the endpoint a smoke-test request; the bundle does not pass one.
 
-**Request parameters.** The served model accepts optional `params`: `confidence_threshold` (default 0.5) and `max_detections` (default 100) for detection, `top_k` (default 5) for classification, and for segmentation `max_size` (default 0, the image's size: the longest side of the returned map) `output_format` (`"list"`, the default, or `"png_base64"`, a base64 PNG of class ids that is far smaller than nested lists), and `confidence_threshold` (default 0.0, off) with `uncertain_label` (default 255): pixels whose top score is below the threshold get that label instead of a guess, and the response adds `uncertain_fraction`. Lower `confidence_threshold` when a model's scores sit below the default and the endpoint returns no boxes. The CLI's `databricks serving-endpoints query` drops `params`, so send them through the REST API, the SDK, or `databricks api post`:
+**Request parameters.** The served model accepts optional `params`:
+
+| Task | Param | Default | Effect |
+|---|---|---|---|
+| Detection | `confidence_threshold` | `0.5` | Drop boxes scoring below it. Lower it when a model's scores sit below the default and the endpoint returns no boxes. |
+| Detection | `max_detections` | `100` | Keep at most this many boxes per image. |
+| Classification | `top_k` | `5` | Number of ranked classes returned in `top_k`. |
+| Segmentation | `max_size` | `0` | Cap on the returned map's longest side; a larger map is scaled down to it. `0` returns the map at the image's size. |
+| Segmentation | `output_format` | `"list"` | `"png_base64"` returns the map as a base64 PNG of class ids, far smaller than nested lists. |
+| Segmentation | `confidence_threshold` | `0.0` (off) | Pixels whose top score is below it get `uncertain_label` instead of a guess, and the response adds `uncertain_fraction`. |
+| Segmentation | `uncertain_label` | `255` | The class id given to those pixels. |
+
+The CLI's `databricks serving-endpoints query` drops `params`, so send them through the REST API, the SDK, or `databricks api post`:
 
 ```bash
 databricks api post /serving-endpoints/<endpoint>/invocations \
