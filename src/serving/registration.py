@@ -92,8 +92,15 @@ def serving_params(task_type: str) -> Optional[Dict[str, Any]]:
     drops any others, so without this a request's ``confidence_threshold`` or
     ``top_k`` never reached the model.
     """
-    from .pyfunc import ClassificationPyFuncModel, DetectionPyFuncModel
+    from .pyfunc import ClassificationPyFuncModel, DetectionPyFuncModel, SegmentationPyFuncModel
 
+    if task_type == "segmentation":
+        return {
+            "max_size": int(SegmentationPyFuncModel.DEFAULT_MAX_SIZE),
+            "output_format": str(SegmentationPyFuncModel.DEFAULT_OUTPUT_FORMAT),
+            "confidence_threshold": float(SegmentationPyFuncModel.DEFAULT_CONFIDENCE_THRESHOLD),
+            "uncertain_label": int(SegmentationPyFuncModel.DEFAULT_UNCERTAIN_LABEL),
+        }
     if task_type == "detection":
         return {
             "confidence_threshold": float(DetectionPyFuncModel.DEFAULT_CONFIDENCE_THRESHOLD),

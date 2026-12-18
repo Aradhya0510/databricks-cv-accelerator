@@ -113,10 +113,13 @@ class EvaluationEngine:
         run_id: Optional[str] = None,
         model_uri: Optional[str] = None,
         max_batches: Optional[int] = None,
+        save_as: Optional[str] = "evaluation_metrics.json",
     ) -> dict:
-        """Compute mAP metrics on the validation set.
+        """Compute the task's metrics on the validation set.
 
-        Reuses the task's ``get_eval_fn()`` for metric computation.
+        Reuses the task's ``get_eval_fn()`` for metric computation.  The
+        metrics are written to ``save_as`` in ``results_dir``; pass ``None``
+        to compute them without overwriting that file.
         """
         model = self._load_model(model_path, run_id, model_uri=model_uri)
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -138,7 +141,8 @@ class EvaluationEngine:
         )
 
         metrics = output.metrics
-        self._save_results(metrics, "evaluation_metrics.json")
+        if save_as:
+            self._save_results(metrics, save_as)
         return metrics
 
     # ------------------------------------------------------------------
@@ -155,15 +159,16 @@ class EvaluationEngine:
 
         For detection: TP, FP (background / confusion / localisation), FN.
         For classification: correct, misclassified (with confusion matrix).
+        For segmentation: mIoU and pixel accuracy, plus per-class IoU with the
+        best and worst classes.
+
+        Every task returns a ``summary`` dict, which jobs/evaluate.py prints.
         """
         task_type = self.config.model.task_type
         if task_type == "classification":
             return self._error_analysis_classification(model_path, run_id, max_batches, model_uri=model_uri)
         if task_type == "segmentation":
-            # Segmentation error analysis reuses evaluate() — mIoU is the
-            # primary diagnostic.  Per-class IoU in the metrics dict reveals
-            # which classes the model struggles with.
-            return self.evaluate(model_path, run_id, model_uri=model_uri, max_batches=max_batches)
+            return self._error_analysis_segmentation(model_path, run_id, max_batches, model_uri=model_uri)
         return self._error_analysis_detection(model_path, run_id, max_batches, model_uri=model_uri)
 
     def _error_analysis_classification(
@@ -235,6 +240,40 @@ class EvaluationEngine:
             },
             "confusion_matrix": confusion,
             "most_confused_pairs": confused_pairs[:20],
+        }
+        self._save_results(result, "error_analysis.json")
+        return result
+
+    def _error_analysis_segmentation(
+        self,
+        model_path: Optional[str],
+        run_id: Optional[str],
+        max_batches: int,
+        model_uri: Optional[str] = None,
+    ) -> dict:
+        """Segmentation error analysis: per-class IoU, with the best and worst classes.
+
+        Reuses evaluate() for the metrics, without overwriting the full-set
+        evaluation_metrics.json with these (possibly batch-limited) numbers.
+        """
+        metrics = self.evaluate(
+            model_path, run_id, model_uri=model_uri, max_batches=max_batches, save_as=None,
+        )
+        prefix = "eval_iou_class_"
+        per_class = {
+            int(k[len(prefix):]): float(v) for k, v in metrics.items() if k.startswith(prefix)
+        }
+        ranked = sorted(per_class.items(), key=lambda kv: kv[1])
+        result = {
+            "summary": {
+                "miou": float(metrics.get("eval_miou", 0.0)),
+                "pixel_accuracy": float(metrics.get("eval_pixel_accuracy", 0.0)),
+                "classes_scored": len(per_class),
+                "classes_with_zero_iou": sum(1 for v in per_class.values() if v == 0.0),
+            },
+            "per_class_iou": {str(c): v for c, v in sorted(per_class.items())},
+            "worst_classes": [{"class": c, "iou": v} for c, v in ranked[:10]],
+            "best_classes": [{"class": c, "iou": v} for c, v in reversed(ranked[-10:])],
         }
         self._save_results(result, "error_analysis.json")
         return result
