@@ -33,14 +33,25 @@ def test_single_node_runs_standalone():
     assert argv[-3:] == ["jobs/train.py", "--config_path", "c.yaml"]
 
 
-def test_multi_node_rendezvous_uses_the_ai_runtime_master():
-    env = {"NUM_NODES": "2", "MASTER_ADDR": "10.0.0.5", "MASTER_PORT": "29400"}
+def test_multi_node_uses_a_static_rendezvous_on_the_ai_runtime_master():
+    # c10d rendezvous hangs on AI Runtime: it gives the workers the rank-0
+    # node's hostname, and every node is called main.host.local.
+    env = {"NUM_NODES": "2", "NODE_RANK": "1", "MASTER_ADDR": "10.0.0.5", "MASTER_PORT": "7501"}
     argv = build_torchrun_argv("jobs/train.py", [], 8, env=env)
 
     assert "--nnodes=2" in argv
-    assert "--rdzv_backend=c10d" in argv
-    assert "--rdzv_endpoint=10.0.0.5:29400" in argv
+    assert "--node_rank=1" in argv
+    assert "--master_addr=10.0.0.5" in argv
+    assert "--master_port=7501" in argv
+    assert not any(a.startswith("--rdzv") for a in argv)
     assert "--standalone" not in argv
+
+
+def test_multi_node_without_a_node_rank_fails_clearly():
+    # The old c10d fallback hung silently on AI Runtime; failing names the fix.
+    env = {"NUM_NODES": "2", "MASTER_ADDR": "10.0.0.5", "MASTER_PORT": "7501"}
+    with pytest.raises(RuntimeError, match="NODE_RANK is not set"):
+        build_torchrun_argv("jobs/train.py", [], 8, env=env)
 
 
 def test_multi_node_without_a_master_fails_clearly():
